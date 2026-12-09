@@ -3,6 +3,7 @@ import { DeepLinkHandler } from "./components/DeepLinkHandler";
 import { ScrollToTop } from "./components/ScrollToTop";
 
 import Index from "./pages/Index";
+import Parity from "./pages/Parity";
 import Project from "./pages/Project";
 import Settings from "./pages/Settings";
 import { NIP19Page } from "./pages/NIP19Page";
@@ -17,6 +18,7 @@ export function AppRouter() {
         <Route path="/" element={<Index />} />
         <Route path="/projects" element={<Project />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/parity" element={<Parity />} />
         {/* NIP-19 route for npub1, note1, naddr1, nevent1, nprofile1 */}
         <Route path="/:nip19" element={<NIP19Page />} />
         {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}

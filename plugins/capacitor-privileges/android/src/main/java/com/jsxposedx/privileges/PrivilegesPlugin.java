@@ -75,7 +75,10 @@ public class PrivilegesPlugin extends Plugin {
                     process = Shizuku.newProcess(buildCommandArray(command, argList), null, null);
                     shell = "shizuku";
                 } else if (isRooted()) {
-                    process = new ProcessBuilder("su", "-c", command).start();
+                    String full = argList.isEmpty()
+                        ? command
+                        : command + " " + String.join(" ", argList);
+                    process = new ProcessBuilder("su", "-c", full).start();
                     shell = "root";
                 } else {
                     process = new ProcessBuilder(buildCommandArray(command, argList)).start();

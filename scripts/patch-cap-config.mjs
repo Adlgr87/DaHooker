@@ -23,6 +23,7 @@ import { resolve } from 'path';
 /** Local plugin class names to ensure are registered. */
 const LOCAL_PLUGINS = [
   'PrivilegesPlugin',
+  'XposedStatusPlugin',
 ];
 
 const platforms = ['ios/App/App', 'android/app/src/main/assets'];

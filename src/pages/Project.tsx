@@ -1,6 +1,13 @@
 import { useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 
+import { useAgentState } from '@/components/AgentProvider';
+import { usePrivileges } from '@/hooks/usePrivileges';
+import { useToolchain } from '@/hooks/useToolchain';
+import { useXposed } from '@/hooks/useXposed';
+import { runAgentChat, type ChatMessage } from '@/lib/agentTools';
+import { getTool, TOOLS } from '@/lib/toolchain';
+
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,9 +17,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Bot, FileJson, Terminal, Wrench, Zap } from 'lucide-react';
 
-import { useAgentState } from '@/components/AgentProvider';
-import type { LLMConfig } from '@/lib/agentTypes';
-
 const TABS = [
   { value: 'quick', label: 'Quick Functions' },
   { value: 'ai', label: 'AI Reverse' },
@@ -21,104 +25,72 @@ const TABS = [
   { value: 'repository', label: 'Repository' },
 ] as const;
 
-const quickFunctions: Array<{ key: string; description: string }> = [
+interface QuickFunction {
+  key: string;
+  description: string;
+}
+
+const quickFunctions: QuickFunction[] = [
   { key: 'injectTip', description: 'Show an injection tip overlay when a target app starts.' },
-  { key: 'removeScreenshotDetection', description: 'Disable screenshot/capture detection in the target.' },
+  { key: 'removeScreenshotDetection', description: 'Disable screenshot/capture detection (strip FLAG_SECURE).' },
   { key: 'removeDialogs', description: 'Auto-dismiss system dialogs triggered by the target app.' },
   { key: 'removeCaptureDetection', description: 'Bypass screen-capture and record detection.' },
   { key: 'modifiedVersion', description: 'Spoof the reported app version to the target.' },
-  { key: 'hideXposed', description: 'Hide Xposed/LSPosed traces from the target app.' },
+  { key: 'hideXposed', description: 'Hide Xposed/LSPosed/Vector/Magisk traces from the target app.' },
   { key: 'hideRoot', description: 'Hide root indicators (su, Magisk, busybox) from the target.' },
   { key: 'hideApps', description: 'Hide selected apps from the target app package list.' },
   { key: 'algorithmicTracking', description: 'Neutralize algorithmic tracking and telemetry calls.' },
 ];
 
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
-}
-
-function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '');
-}
-
-async function askLLM(llm: LLMConfig, messages: ChatMessage[]): Promise<string> {
-  const system = llm.systemPrompt?.trim();
-
-  if (llm.provider === 'anthropic') {
-    const base = normalizeBaseUrl(llm.baseUrl || 'https://api.anthropic.com');
-    const response = await fetch(`${base}/v1/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': llm.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: llm.model,
-        max_tokens: 2048,
-        ...(system ? { system } : {}),
-        messages: messages.map((message) => ({
-          role: message.role,
-          content: message.content,
-        })),
-      }),
-    });
-    if (!response.ok) {
-      throw new Error(`Anthropic error ${response.status}: ${await response.text()}`);
-    }
-    const data = (await response.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-    };
-    return data.content?.map((block) => block.text ?? '').join('') ?? '';
-  }
-
-  // OpenAI-compatible (also the default for the "custom" provider).
-  const base = normalizeBaseUrl(llm.baseUrl || 'https://api.openai.com/v1');
-  const payload: Record<string, unknown> = {
-    model: llm.model,
-    messages: [
-      ...(system ? [{ role: 'system', content: system }] : []),
-      ...messages.map((message) => ({ role: message.role, content: message.content })),
-    ],
-  };
-  const response = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(llm.apiKey ? { Authorization: `Bearer ${llm.apiKey}` } : {}),
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    throw new Error(`LLM error ${response.status}: ${await response.text()}`);
-  }
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return data.choices?.[0]?.message?.content ?? '';
-}
-
 function QuickFunctions() {
+  const xposed = useXposed();
+
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      {quickFunctions.map((fn) => (
-        <Card key={fn.key} className="gap-2">
-          <CardHeader className="gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <CardTitle className="font-mono text-sm">{fn.key}</CardTitle>
-              <Badge variant="outline">hook</Badge>
-            </div>
-            <CardDescription className="text-xs">{fn.description}</CardDescription>
-          </CardHeader>
-        </Card>
-      ))}
-      <Alert className="sm:col-span-2">
-        <AlertTitle>Web build</AlertTitle>
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="font-medium">Quick Functions</h3>
+          <p className="text-sm text-muted-foreground">
+            Toggle real hooks. They are written to the module config and applied the next
+            time LSPosed/Vector loads this app.
+          </p>
+        </div>
+        <Badge variant={xposed.state?.loaded ? 'default' : 'secondary'}>
+          {xposed.state?.loaded ? 'Module loaded' : 'Module not loaded'}
+        </Badge>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {quickFunctions.map((fn) => {
+          const enabled = Boolean(xposed.config[fn.key as keyof typeof xposed.config]);
+          const applied = xposed.state?.hooks?.includes(fn.key) ?? false;
+          return (
+            <Card key={fn.key} className="gap-2">
+              <CardHeader className="gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="font-mono text-sm">{fn.key}</CardTitle>
+                  <div className="flex items-center gap-1.5">
+                    {applied && <Badge variant="default">applied</Badge>}
+                    <Button
+                      variant={enabled ? 'default' : 'outline'}
+                      size="sm"
+                      disabled={!xposed.isNative || xposed.busy}
+                      onClick={() => void xposed.toggle(fn.key as keyof typeof xposed.config)}
+                    >
+                      {enabled ? 'Disable' : 'Enable'}
+                    </Button>
+                  </div>
+                </div>
+                <CardDescription className="text-xs">{fn.description}</CardDescription>
+              </CardHeader>
+            </Card>
+          );
+        })}
+      </div>
+      <Alert>
+        <AlertTitle>Apply hooks</AlertTitle>
         <AlertDescription>
-          These quick functions run on the Android/Xposed side. In this web build they are
-          listed for reference — connect the companion module or use the Frida runtime to
-          apply them on a device.
+          After toggling, force-stop and reopen this app (or reboot if the system framework
+          is scoped) so LSPosed/Vector reloads the module with the new configuration.
         </AlertDescription>
       </Alert>
     </div>
@@ -128,6 +100,10 @@ function QuickFunctions() {
 function AiReverse() {
   const { state } = useAgentState();
   const llm = state.llm;
+  const privileges = usePrivileges();
+  const xposed = useXposed();
+  const toolchain = useToolchain();
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -155,7 +131,66 @@ function AiReverse() {
         ]);
         return;
       }
-      const reply = await askLLM(llm, nextMessages);
+
+      const reply = await runAgentChat(llm, nextMessages, {
+        execPrivileged: async (command) => {
+          const result = await privileges.exec('sh', ['-c', command]);
+          if (!result) return 'Command could not run on this device.';
+          return `shell: ${result.shell}\nexit: ${result.exitCode}\n\n${result.stdout}${result.stderr}`;
+        },
+        runTermux: async (command) => {
+          const ok = await xposed.runInTermux(command);
+          return ok
+            ? `Queued in Termux: ${command}`
+            : 'Termux unavailable. Install Termux + Termux:Tasker from F-Droid.';
+        },
+        checkToolchain: async () => {
+          await toolchain.verifyAll();
+          const lines = TOOLS.map(
+            (tool) => `${tool.name}: ${toolchain.statuses[tool.id] ?? 'unknown'}`,
+          );
+          return lines.join('\n');
+        },
+        installTool: async (id) => {
+          const tool = getTool(id);
+          if (!tool) return `Unknown tool: ${id}`;
+          await toolchain.install(tool);
+          return toolchain.output[tool.id] ?? 'Install command executed.';
+        },
+        xposedStatus: async () => {
+          await xposed.refresh();
+          const frameworks = xposed.frameworks
+            .map((fw) => `${fw.label} (${fw.package} ${fw.versionName})`)
+            .join(', ') || 'none detected';
+          const loaded = xposed.state?.loaded ? 'loaded' : 'not loaded in this process';
+          const hooks = xposed.state?.hooks?.join(', ') || 'none';
+          return `Frameworks: ${frameworks}\nModule: ${loaded}\nHooks: ${hooks}`;
+        },
+        toggleHook: async (hook) => {
+          const ok = await xposed.toggle(hook as keyof typeof xposed.config);
+          return ok
+            ? `Hook ${hook} toggled. Force-stop and reopen the app to reload it.`
+            : 'Could not save the hook configuration.';
+        },
+        fridaControl: async (action) => {
+          if (action === 'start') {
+            const result = await privileges.exec('sh', [
+              '-c',
+              'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
+            ]);
+            return result?.stdout || result?.stderr || 'start requested';
+          }
+          if (action === 'stop') {
+            const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true']);
+            return result?.stdout || 'stop requested';
+          }
+          const result = await privileges.exec('sh', [
+            '-c',
+            'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
+          ]);
+          return result?.stdout || 'status unavailable';
+        },
+      });
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -168,9 +203,10 @@ function AiReverse() {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="font-medium">AI Reverse chat</h3>
+          <h3 className="font-medium">AI Reverse — agentic</h3>
           <p className="text-sm text-muted-foreground">
-            Ask about APK context, SO exports, JNI signatures and hook strategies.
+            The LLM can execute privileged commands, Termux tools, verify/install the
+            toolchain, toggle Xposed hooks and control Frida.
           </p>
         </div>
         <Badge variant={llm ? 'default' : 'secondary'}>
@@ -184,8 +220,13 @@ function AiReverse() {
             <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
               <Bot className="size-8" />
               <p>
-                Start a conversation. Your LLM never leaves the provider you configured in
-                Settings → LLM.
+                Ask for a reverse-engineering task. The agent runs real tools on the device:
+                <span className="font-mono"> exec_privileged</span>,{' '}
+                <span className="font-mono">run_termux</span>,{' '}
+                <span className="font-mono">check_toolchain</span>,{' '}
+                <span className="font-mono">install_tool</span>,{' '}
+                <span className="font-mono">toggle_hook</span>,{' '}
+                <span className="font-mono">frida_control</span>.
               </p>
             </div>
           ) : (
@@ -214,7 +255,7 @@ function AiReverse() {
                 void send();
               }
             }}
-            placeholder="Describe the target, paste SO exports, ask for a hook plan…"
+            placeholder="Analiza este paquete, verifica la toolchain, arranca frida-server…"
             className="min-h-10 flex-1"
           />
           <Button onClick={() => void send()} disabled={isLoading || !input.trim()}>
@@ -233,27 +274,27 @@ function AiReverse() {
 }
 
 function XposedProject() {
+  const xposed = useXposed();
   const files = [
-    'android/app/src/main/AndroidManifest.xml',
-    'android/app/src/main/assets/xposed_init',
-    'android/app/src/main/kotlin/com/jsxposed/x/MainHook.kt',
-    'android/app/src/main/kotlin/com/jsxposed/x/NativeProvider.kt',
-    'android/app/src/api100/resources/META-INF/xposed/module.prop',
-    'android/app/src/api101/resources/META-INF/xposed/module.prop',
-    'lib/pigeons/project.dart',
-    'lib/features/xposed/visual_editor.dart',
+    'plugins/capacitor-xposed/android/src/main/assets/xposed_init',
+    'plugins/capacitor-xposed/.../MainHook.java',
+    'plugins/capacitor-xposed/.../XposedStatusPlugin.java',
+    'android/app/src/main/AndroidManifest.xml (xposedmodule meta-data)',
   ];
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="font-medium">Xposed project workspace</h3>
-        <Badge variant="outline">read-only preview</Badge>
+        <h3 className="font-medium">Xposed module (LSPosed / Vector)</h3>
+        <Badge variant={xposed.state?.loaded ? 'default' : 'outline'}>
+          {xposed.state?.loaded ? 'loaded' : 'not loaded'}
+        </Badge>
       </div>
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Project files</CardTitle>
+          <CardTitle className="text-sm">Module entry points</CardTitle>
           <CardDescription>
-            Shared shell, hook core and native bridge sources used by the Xposed module.
+            This app ships a real Xposed module. Add it to the LSPosed/Vector scope to load
+            the hooks in this process.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-1.5">
@@ -268,53 +309,114 @@ function XposedProject() {
           ))}
         </CardContent>
       </Card>
-      <Alert>
-        <AlertTitle>Code editor</AlertTitle>
-        <AlertDescription>
-          The full editor, visual editor and hook bundle manager ship with the Android
-          build. This web build keeps the project structure available for reference.
-        </AlertDescription>
-      </Alert>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Card className="gap-2">
+          <CardHeader className="gap-1.5">
+            <CardTitle className="text-sm">Detected frameworks</CardTitle>
+            <CardDescription className="text-xs">
+              {xposed.frameworks.length === 0
+                ? 'None detected on this device.'
+                : xposed.frameworks.map((fw) => `${fw.label} ${fw.versionName}`).join(' · ')}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={() => void xposed.refresh()}>
+              Re-scan
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void xposed.openApp('org.lsposed.manager')}
+            >
+              Open LSPosed
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void xposed.openApp('io.github.jingmatrix.vector')}
+            >
+              Open Vector
+            </Button>
+          </CardContent>
+        </Card>
+        <Card className="gap-2">
+          <CardHeader className="gap-1.5">
+            <CardTitle className="text-sm">Module state</CardTitle>
+            <CardDescription className="text-xs">
+              {xposed.state?.loaded
+                ? `Hooks applied: ${xposed.state.hooks.join(', ') || 'none'}`
+                : 'The module has not run in this process yet.'}
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
     </div>
   );
 }
 
 function FridaProject() {
-  const scripts = [
-    { name: 'anti-screenshot.js', target: 'com.example.app' },
-    { name: 'root-bypass.js', target: 'com.example.app' },
-    { name: 'telemetry-block.js', target: 'global' },
-  ];
+  const privileges = usePrivileges();
+  const [output, setOutput] = useState<string>('');
+
+  const frida = async (action: 'start' | 'stop' | 'status') => {
+    if (action === 'start') {
+      const result = await privileges.exec('sh', [
+        '-c',
+        'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
+      ]);
+      setOutput(result?.stdout || result?.stderr || 'start requested');
+      return;
+    }
+    if (action === 'stop') {
+      const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true']);
+      setOutput(result?.stdout || 'stop requested');
+      return;
+    }
+    const result = await privileges.exec('sh', [
+      '-c',
+      'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
+    ]);
+    setOutput(result?.stdout || result?.stderr || 'status unavailable');
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="font-medium">Frida project</h3>
-        <Badge variant="outline">scripts</Badge>
+        <h3 className="font-medium">Frida server control</h3>
+        <Badge variant="outline">port 27042</Badge>
       </div>
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Hook scripts</CardTitle>
+          <CardTitle className="text-sm">On-device frida-server</CardTitle>
           <CardDescription>
-            Manage scripts, switch targets and bundle hooks for the Frida runtime.
+            Start/stop the server with root or Shizuku. Install it first from Settings →
+            Device if missing.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-1.5">
-          {scripts.map((script) => (
-            <div
-              key={script.name}
-              className="flex items-center justify-between rounded-md border px-3 py-2 font-mono text-xs"
-            >
-              <span>{script.name}</span>
-              <Badge variant="secondary">{script.target}</Badge>
-            </div>
-          ))}
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={() => void frida('start')}>
+              Start
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void frida('stop')}>
+              Stop
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void frida('status')}>
+              Status
+            </Button>
+          </div>
+          {output && (
+            <pre className="max-h-56 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
+              {output}
+            </pre>
+          )}
         </CardContent>
       </Card>
       <Alert>
-        <AlertTitle>Runtime required</AlertTitle>
+        <AlertTitle>Scripts</AlertTitle>
         <AlertDescription>
-          Script execution needs the Frida/Zygisk runtime on a device. The web build lists
-          your scripts and targets so the same project travels with you.
+          Script management and hook bundles run through Termux (apktool/jadx) and the
+          privileged shell. Use AI Reverse to drive them end-to-end.
         </AlertDescription>
       </Alert>
     </div>
@@ -332,15 +434,15 @@ function Repository() {
         <CardHeader>
           <CardTitle className="text-sm">Frida module repository</CardTitle>
           <CardDescription>
-            Shared hook modules published by the community. Browse and clone modules into
-            your Frida project.
+            Shared hook modules published by the community. Clone modules into your Frida
+            project.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground">
             The module repository is a placeholder in this build. Connect an MCP server in
-            Settings → MCP to browse external module registries, or add a skill in
-            Settings → Skills to automate module discovery.
+            Settings → MCP to browse external module registries, or ask AI Reverse to
+            discover modules.
           </p>
         </CardContent>
       </Card>

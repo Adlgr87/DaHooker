@@ -4,6 +4,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { useAgentState } from '@/components/AgentProvider';
 import { usePrivileges } from '@/hooks/usePrivileges';
+import { useToolchain } from '@/hooks/useToolchain';
+import { useXposed } from '@/hooks/useXposed';
+import { TOOLS } from '@/lib/toolchain';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -98,10 +101,13 @@ const Index = () => {
   const { state } = useAgentState();
   const llm = state.llm;
   const privileges = usePrivileges();
+  const xposed = useXposed();
+  const toolchain = useToolchain();
   const [command, setCommand] = useState('id');
 
   useEffect(() => {
     void privileges.refresh();
+    void xposed.refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -334,6 +340,172 @@ const Index = () => {
         </Card>
       </section>
 
+      {/* Hooking framework */}
+      <section className="container pb-12">
+        <h2 className="mb-4 text-xl font-semibold">Hooking framework</h2>
+        <div className="grid gap-4 md:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">LSPosed / Vector</CardTitle>
+              <CardDescription>
+                Marcos de hooking y herramientas detectados en el dispositivo.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {xposed.frameworks.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No se detectaron frameworks (LSPosed, Vector, Xposed, EdXposed, Magisk,
+                  KernelSU, APatch, Zygisk, Shizuku, Termux o Frida).
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {xposed.frameworks.map((fw) => (
+                    <Badge key={fw.package} variant="outline">
+                      {fw.label} {fw.versionName}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => void xposed.refresh()}>
+                  Re-scan
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void xposed.openApp('org.lsposed.manager')}
+                >
+                  Abrir LSPosed
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void xposed.openApp('io.github.jingmatrix.vector')}
+                >
+                  Abrir Vector
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Módulo Xposed</CardTitle>
+              <CardDescription>
+                Estado del módulo integrado cuando LSPosed/Vector lo carga en este proceso.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <div>
+                Estado:{' '}
+                {xposed.state?.loaded ? (
+                  <Badge variant="default">Cargado</Badge>
+                ) : (
+                  <Badge variant="secondary">No cargado</Badge>
+                )}
+              </div>
+              <div className="text-muted-foreground">
+                Hooks: {xposed.state?.hooks?.join(', ') || 'ninguno'}
+              </div>
+              <Link to="/projects?tab=quick">
+                <Button variant="outline" size="sm">
+                  Gestionar Quick Functions
+                </Button>
+              </Link>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Termux</CardTitle>
+              <CardDescription>
+                Ejecución nativa dentro de Termux (Termux:Tasker) para las herramientas
+                de ingeniería inversa.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <div>
+                {xposed.frameworks.some((fw) => fw.package === 'com.termux') ? (
+                  <Badge variant="default">Instalado</Badge>
+                ) : (
+                  <Badge variant="secondary">No detectado</Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Instala Termux y Termux:Tasker desde F-Droid. La IA ejecuta comandos en
+                Termux con <span className="font-mono">run_termux</span>.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void xposed.openApp('com.termux')}
+                >
+                  Abrir Termux
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void xposed.runInTermux('echo connected-from-jsxposedx')}
+                >
+                  Probar
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      {/* Device toolkit */}
+      <section className="container pb-12">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-xl font-semibold">Device toolkit</h2>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void toolchain.verifyAll()}
+            disabled={toolchain.verifying}
+          >
+            {toolchain.verifying ? 'Verificando…' : 'Verificar todo'}
+          </Button>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {TOOLS.map((tool) => {
+            const status = toolchain.statuses[tool.id] ?? 'unknown';
+            return (
+              <div
+                key={tool.id}
+                className="flex items-center justify-between gap-2 rounded-lg border p-3"
+              >
+                <div>
+                  <div className="text-sm font-medium">{tool.name}</div>
+                  <div className="text-xs text-muted-foreground">{tool.target}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge
+                    variant={
+                      status === 'installed'
+                        ? 'default'
+                        : status === 'missing'
+                          ? 'destructive'
+                          : 'secondary'
+                    }
+                  >
+                    {status === 'installed' ? 'OK' : status === 'missing' ? 'Falta' : status === 'checking' ? '…' : '—'}
+                  </Badge>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={toolchain.busyId === tool.id || !privileges.isNative}
+                    onClick={() => void toolchain.install(tool)}
+                  >
+                    Instalar
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Project entries */}
       <section className="container pb-14">
         <h2 className="mb-4 text-xl font-semibold">Project entries</h2>
@@ -403,6 +575,10 @@ const Index = () => {
           <span className="flex items-center gap-2">
             <Link to="/settings" className="inline-flex items-center gap-1 hover:text-foreground">
               <Settings className="size-3.5" /> Settings
+            </Link>
+            <span>·</span>
+            <Link to="/parity" className="hover:text-foreground">
+              Parity
             </Link>
             <span>·</span>
             <a
