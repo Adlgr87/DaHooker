@@ -1,9 +1,14 @@
 import { useSeoMeta } from '@unhead/react';
 import { Link } from 'react-router-dom';
+import { useEffect, useState, type ReactNode } from 'react';
+
+import { useAgentState } from '@/components/AgentProvider';
+import { usePrivileges } from '@/hooks/usePrivileges';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import {
   Bot,
   Box,
@@ -19,36 +24,6 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
-
-import { useAgentState } from '@/components/AgentProvider';
-
-const statusCards = [
-  {
-    icon: Bot,
-    name: 'AI',
-    description: 'BYOK LLM assistant. Bring your own provider, key and model.',
-  },
-  {
-    icon: Shield,
-    name: 'Root',
-    description: 'Root detection status for the current environment.',
-  },
-  {
-    icon: Layers,
-    name: 'Xposed',
-    description: 'Xposed/LSPosed module status and hook framework.',
-  },
-  {
-    icon: Bug,
-    name: 'Frida',
-    description: 'Frida instrumentation and Zygisk runtime status.',
-  },
-  {
-    icon: Cpu,
-    name: 'Zygisk module',
-    description: 'Zygisk/Frida module deployment status.',
-  },
-];
 
 const projectEntries = [
   {
@@ -83,6 +58,36 @@ const projectEntries = [
   },
 ];
 
+function PrivilegeCard({
+  icon: Icon,
+  name,
+  description,
+  badge,
+  actions,
+}: {
+  icon: typeof Shield;
+  name: string;
+  description: string;
+  badge: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <Card className="gap-3">
+      <CardHeader className="gap-2">
+        <div className="flex items-center justify-between">
+          <span className="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <Icon className="size-5" />
+          </span>
+          {badge}
+        </div>
+        <CardTitle className="text-base">{name}</CardTitle>
+        <CardDescription className="text-xs">{description}</CardDescription>
+        {actions && <div className="flex flex-wrap gap-2 pt-1">{actions}</div>}
+      </CardHeader>
+    </Card>
+  );
+}
+
 const Index = () => {
   useSeoMeta({
     title: 'JsxposedX Web — Free Xposed, Frida and AI Reverse toolkit',
@@ -92,6 +97,24 @@ const Index = () => {
 
   const { state } = useAgentState();
   const llm = state.llm;
+  const privileges = usePrivileges();
+  const [command, setCommand] = useState('id');
+
+  useEffect(() => {
+    void privileges.refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const root = privileges.check?.root ?? false;
+  const shizukuRunning = privileges.check?.shizukuRunning ?? false;
+  const shizukuPermission = privileges.check?.shizukuPermission ?? 'unavailable';
+
+  const runCommand = async () => {
+    const trimmed = command.trim();
+    if (!trimmed) return;
+    const [bin, ...rest] = trimmed.split(/\s+/);
+    await privileges.exec(bin, rest);
+  };
 
   return (
     <div className="min-h-screen bg-background">
@@ -132,15 +155,15 @@ const Index = () => {
         <div className="container relative py-14">
           <div className="mx-auto max-w-3xl text-center">
             <Badge variant="secondary" className="mb-4">
-              Free &amp; open source
+              Free &amp; open source · root + Shizuku
             </Badge>
             <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
               JsxposedX <span className="text-primary">Web</span>
             </h1>
             <p className="mt-4 text-lg text-muted-foreground">
               A free, permissionless toolkit for Xposed/LSPosed, Frida and AI-assisted
-              reverse engineering — with your own LLM, agent skills and MCP
-              connections. No subscriptions, no lock-in.
+              reverse engineering — running with root or Shizuku, with your own LLM,
+              agent skills and MCP connections. No subscriptions, no lock-in.
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Button asChild size="lg">
@@ -160,35 +183,155 @@ const Index = () => {
       {/* Status cards */}
       <section className="container py-10">
         <h2 className="mb-4 text-xl font-semibold">Home status</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          {statusCards.map((card) => {
-            const isAi = card.name === 'AI';
-            return (
-              <Card key={card.name} className="gap-3">
-                <CardHeader className="gap-2">
-                  <div className="flex items-center justify-between">
-                    <span className="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                      <card.icon className="size-5" />
-                    </span>
-                    {isAi ? (
-                      <Badge variant={llm ? 'default' : 'secondary'}>
-                        {llm ? 'BYOK' : 'Not set'}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline">Web build</Badge>
-                    )}
-                  </div>
-                  <CardTitle className="text-base">{card.name}</CardTitle>
-                  <CardDescription className="text-xs">
-                    {isAi && llm
-                      ? `${llm.provider} · ${llm.model}`
-                      : card.description}
-                  </CardDescription>
-                </CardHeader>
-              </Card>
-            );
-          })}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <PrivilegeCard
+            icon={Bot}
+            name="AI"
+            description={
+              llm
+                ? `${llm.provider} · ${llm.model}`
+                : 'BYOK LLM assistant. Bring your own provider, key and model.'
+            }
+            badge={<Badge variant={llm ? 'default' : 'secondary'}>{llm ? 'BYOK' : 'Not set'}</Badge>}
+          />
+          <PrivilegeCard
+            icon={Shield}
+            name="Root"
+            description={
+              privileges.isNative
+                ? root
+                  ? 'Root detected — privileged shell available.'
+                  : 'No su binary found on this device.'
+                : 'Root detection status for the current environment.'
+            }
+            badge={
+              <Badge variant={privileges.isNative ? (root ? 'default' : 'destructive') : 'outline'}>
+                {privileges.isNative ? (root ? 'Rooted' : 'No root') : 'Web build'}
+              </Badge>
+            }
+            actions={
+              privileges.isNative ? (
+                <Button variant="ghost" size="sm" onClick={() => void privileges.refresh()}>
+                  Re-check
+                </Button>
+              ) : undefined
+            }
+          />
+          <PrivilegeCard
+            icon={Zap}
+            name="Shizuku"
+            description={
+              !privileges.isNative
+                ? 'Shizuku privileged bridge (no root needed).'
+                : shizukuRunning
+                  ? shizukuPermission === 'granted'
+                    ? 'Connected — privileged execution ready.'
+                    : 'Running — permission required.'
+                  : 'Not running. Start Shizuku via wireless debugging or root.'
+            }
+            badge={
+              <Badge
+                variant={
+                  !privileges.isNative
+                    ? 'outline'
+                    : shizukuRunning && shizukuPermission === 'granted'
+                      ? 'default'
+                      : 'secondary'
+                }
+              >
+                {!privileges.isNative
+                  ? 'Web build'
+                  : shizukuRunning
+                    ? shizukuPermission
+                    : 'Offline'}
+              </Badge>
+            }
+            actions={
+              privileges.isNative ? (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void privileges.requestShizukuPermission()}
+                  >
+                    Grant permission
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => void privileges.openShizukuApp()}>
+                    Open Shizuku
+                  </Button>
+                </>
+              ) : undefined
+            }
+          />
+          <PrivilegeCard
+            icon={Layers}
+            name="Xposed"
+            description="Xposed/LSPosed module status and hook framework."
+            badge={<Badge variant="outline">Web build</Badge>}
+          />
+          <PrivilegeCard
+            icon={Bug}
+            name="Frida"
+            description="Frida instrumentation and Zygisk runtime status."
+            badge={<Badge variant="outline">Web build</Badge>}
+          />
+          <PrivilegeCard
+            icon={Cpu}
+            name="Zygisk module"
+            description="Zygisk/Frida module deployment status."
+            badge={<Badge variant="outline">Web build</Badge>}
+          />
         </div>
+      </section>
+
+      {/* Privileged shell */}
+      <section className="container pb-12">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Privileged shell</CardTitle>
+            <CardDescription>
+              {privileges.isNative
+                ? 'Commands run through Shizuku when available, falling back to root (su), then to the normal shell.'
+                : 'Available in the native Android app. Build the APK to run commands with root or Shizuku.'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={command}
+                onChange={(event) => setCommand(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') void runCommand();
+                }}
+                placeholder="id, getprop ro.build.version.release, pm list packages…"
+                className="font-mono text-xs"
+                disabled={!privileges.isNative}
+              />
+              <Button
+                onClick={() => void runCommand()}
+                disabled={!privileges.isNative || privileges.busy || !command.trim()}
+                className="shrink-0"
+              >
+                {privileges.busy ? 'Running…' : 'Run'}
+              </Button>
+            </div>
+            {privileges.error && (
+              <p className="text-sm text-destructive">{privileges.error}</p>
+            )}
+            {privileges.result && (
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Badge variant="outline">{privileges.result.shell}</Badge>
+                  <span>exit {privileges.result.exitCode}</span>
+                </div>
+                <pre className="max-h-72 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
+                  {privileges.result.stdout}
+                  {privileges.result.stderr}
+                </pre>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </section>
 
       {/* Project entries */}

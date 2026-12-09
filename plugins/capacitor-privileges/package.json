@@ -1,0 +1,1 @@
+{"name":"capacitor-privileges","version":"1.0.0","description":"Root and Shizuku privileged bridge for JsxposedX Web","main":"dist/index.js","types":"dist/index.d.ts","capacitor":{"android":{"sourceDir":"android"}},"files":["android","dist"],"license":"MIT"}
