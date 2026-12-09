@@ -1,0 +1,29 @@
+{
+  "name": "JsxposedX Web",
+  "type": "agent",
+  "description": "Free web-based Nostr client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.",
+  "version": "1.0.0",
+  "endpoints": {
+    "home": "/",
+    "projects": "/projects",
+    "settings": "/settings",
+    "llm": "/settings?tab=llm",
+    "skills": "/settings?tab=skills",
+    "mcp": "/settings?tab=mcp"
+  },
+  "capabilities": {
+    "llm": {
+      "byok": true,
+      "providers": ["openai", "anthropic", "custom"]
+    },
+    "skills": {
+      "formats": ["text", "markdown", "yaml", "json"],
+      "import": ["json", "url"]
+    },
+    "mcp": {
+      "modes": ["stdio", "http", "sse"],
+      "directions": ["app-as-client", "app-as-agent-endpoint"]
+    }
+  },
+  "note": "This file is a static snapshot. For the live manifest (including your saved skills, LLM and MCP servers), open Settings → MCP in the app and download agent.json."
+}
