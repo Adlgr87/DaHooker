@@ -7,10 +7,12 @@ import { useToolchain } from '@/hooks/useToolchain';
 import { useXposed } from '@/hooks/useXposed';
 import { runAgentChat, type ChatMessage } from '@/lib/agentTools';
 import { getTool, TOOLS } from '@/lib/toolchain';
+import { buildSoScript, parseSoOutput, type SoAnalysis } from '@/lib/soAnalysis';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
@@ -22,6 +24,7 @@ const TABS = [
   { value: 'ai', label: 'AI Reverse' },
   { value: 'xposed', label: 'Xposed Project' },
   { value: 'frida', label: 'Frida Project' },
+  { value: 'so', label: 'SO Analysis' },
   { value: 'repository', label: 'Repository' },
 ] as const;
 
@@ -189,6 +192,23 @@ function AiReverse() {
             'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
           ]);
           return result?.stdout || 'status unavailable';
+        },
+        analyzeSo: async (soPath) => {
+          const result = await privileges.exec('sh', ['-c', buildSoScript(soPath)]);
+          if (!result) return 'No se pudo analizar la librería en este dispositivo.';
+          const parsed = parseSoOutput(result.stdout + result.stderr);
+          return [
+            '== ELF Info ==',
+            parsed.info,
+            '== Exports ==',
+            parsed.exports,
+            '== Imports ==',
+            parsed.imports,
+            '== JNI ==',
+            parsed.jni,
+            '== Strings ==',
+            parsed.strings,
+          ].join('\n');
         },
       });
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
@@ -423,6 +443,111 @@ function FridaProject() {
   );
 }
 
+function SoAnalysisPanel() {
+  const privileges = usePrivileges();
+  const [path, setPath] = useState('/data/local/tmp/target.so');
+  const [result, setResult] = useState<SoAnalysis | null>(null);
+  const [section, setSection] = useState('info');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const analyze = async () => {
+    if (!path.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const output = await privileges.exec('sh', ['-c', buildSoScript(path.trim())]);
+      if (!output) {
+        setError('No se pudo ejecutar el análisis. Requiere root/Shizuku y binutils en Termux.');
+        return;
+      }
+      setResult(parseSoOutput(output.stdout + output.stderr));
+      setSection('info');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Análisis fallido');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sections: Array<{ key: keyof SoAnalysis; label: string }> = [
+    { key: 'info', label: 'ELF Info' },
+    { key: 'sections', label: 'Sections' },
+    { key: 'exports', label: 'Exports' },
+    { key: 'imports', label: 'Imports' },
+    { key: 'jni', label: 'JNI' },
+    { key: 'strings', label: 'Strings' },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="font-medium">SO Analysis</h3>
+          <p className="text-sm text-muted-foreground">
+            ELF header, sections, exports, imports, JNI symbols y strings de una librería
+            del dispositivo (readelf/objdump/strings de Termux).
+          </p>
+        </div>
+        <Badge variant="outline">.so</Badge>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Archivo</CardTitle>
+          <CardDescription>
+            Ruta absoluta de la librería, por ejemplo{' '}
+            <span className="font-mono">/data/app/.../lib/arm64/libfoo.so</span>.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 sm:flex-row">
+          <Input
+            value={path}
+            onChange={(event) => setPath(event.target.value)}
+            className="font-mono text-xs"
+            placeholder="/data/app/.../lib/arm64/libfoo.so"
+          />
+          <Button
+            onClick={() => void analyze()}
+            disabled={busy || !path.trim() || !privileges.isNative}
+            className="shrink-0"
+          >
+            {busy ? 'Analizando…' : 'Analizar'}
+          </Button>
+        </CardContent>
+      </Card>
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertTitle>Error</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      {result && (
+        <Card>
+          <CardHeader className="pb-0">
+            <Tabs value={section} onValueChange={setSection}>
+              <TabsList className="w-full justify-start overflow-x-auto">
+                {sections.map((item) => (
+                  <TabsTrigger key={item.key} value={item.key} className="text-xs">
+                    {item.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          </CardHeader>
+          <CardContent className="pt-3">
+            <pre className="max-h-[32rem] overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
+              {result[section as keyof SoAnalysis] || 'Sin datos.'}
+            </pre>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
 function Repository() {
   return (
     <div className="space-y-4">
@@ -471,6 +596,7 @@ export function Project() {
               {item.value === 'ai' && <Bot className="size-4" />}
               {item.value === 'xposed' && <Terminal className="size-4" />}
               {item.value === 'frida' && <Wrench className="size-4" />}
+              {item.value === 'so' && <FileJson className="size-4" />}
               {item.label}
             </TabsTrigger>
           ))}
@@ -486,6 +612,9 @@ export function Project() {
         </TabsContent>
         <TabsContent value="frida" className="mt-4">
           <FridaProject />
+        </TabsContent>
+        <TabsContent value="so" className="mt-4">
+          <SoAnalysisPanel />
         </TabsContent>
         <TabsContent value="repository" className="mt-4">
           <Repository />

@@ -1,10 +1,18 @@
 package com.jsxposedx.xposed;
 
+import android.app.Activity;
 import android.app.ActivityThread;
 import android.app.Application;
+import android.app.Dialog;
+import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
 import android.view.WindowManager;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -12,6 +20,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.io.IOException;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -87,6 +97,18 @@ public class MainHook implements IXposedHookLoadPackage {
         if (config.modifiedVersion != null && !config.modifiedVersion.isEmpty()) {
             hookModifiedVersion(lpparam, config.modifiedVersion);
             applied.add("modifiedVersion");
+        }
+        if (config.injectTip) {
+            hookInjectTip(lpparam);
+            applied.add("injectTip");
+        }
+        if (config.removeDialogs) {
+            hookRemoveDialogs(lpparam);
+            applied.add("removeDialogs");
+        }
+        if (config.algorithmicTracking) {
+            hookAlgorithmicTracking(lpparam);
+            applied.add("algorithmicTracking");
         }
 
         writeState(applied);
@@ -259,6 +281,123 @@ public class MainHook implements IXposedHookLoadPackage {
             );
         } catch (Throwable t) {
             XposedBridge.log(TAG + " modifiedVersion failed: " + t.getMessage());
+        }
+    }
+
+    // ── injectTip: floating tip when an activity starts ───────────────────────
+
+    private void hookInjectTip(LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.Activity",
+                lpparam.classLoader,
+                "onCreate",
+                Bundle.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object activity = param.thisObject;
+                        if (activity instanceof Activity) {
+                            showTip((Activity) activity);
+                        }
+                    }
+                }
+            );
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + " injectTip failed: " + t.getMessage());
+        }
+    }
+
+    private void showTip(final Activity activity) {
+        final String text = "JsxposedX Web · hooking activo";
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && Settings.canDrawOverlays(activity)) {
+                WindowManager wm =
+                    (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    TextView view = new TextView(activity);
+                    view.setText(text);
+                    view.setTextColor(0xFFFFFFFF);
+                    view.setBackgroundColor(0xCC1976D2);
+                    view.setPadding(32, 24, 32, 24);
+                    WindowManager.LayoutParams params = new WindowManager.LayoutParams();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+                    } else {
+                        params.type = WindowManager.LayoutParams.TYPE_PHONE;
+                    }
+                    params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    params.width = WindowManager.LayoutParams.WRAP_CONTENT;
+                    params.height = WindowManager.LayoutParams.WRAP_CONTENT;
+                    wm.addView(view, params);
+                    return;
+                }
+            }
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Toast.makeText(activity, text, Toast.LENGTH_SHORT).show();
+                    } catch (Throwable ignored) {
+                        // Activity may be gone
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + " showTip failed: " + t.getMessage());
+        }
+    }
+
+    // ── removeDialogs: never show framework dialogs ──────────────────────────
+
+    private void hookRemoveDialogs(LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.Dialog",
+                lpparam.classLoader,
+                "show",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        // Skip the original show() entirely.
+                        param.setResult(null);
+                    }
+                }
+            );
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + " removeDialogs failed: " + t.getMessage());
+        }
+    }
+
+    // ── algorithmicTracking: block telemetry endpoints in-process ─────────────
+
+    private void hookAlgorithmicTracking(LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "java.net.URL",
+                lpparam.classLoader,
+                "openConnection",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object target = param.thisObject;
+                        if (!(target instanceof URL)) return;
+                        String host = ((URL) target).getHost();
+                        if (host == null) return;
+                        String lower = host.toLowerCase();
+                        if (lower.matches(".*(analytics|telemetry|crashlytics|firebase|ads|"
+                            + "tracking|metrics|collect|logging|amplitude|mixpanel|segment).*")) {
+                            param.setThrowable(
+                                new IOException("blocked by JsxposedX Web: " + host)
+                            );
+                        }
+                    }
+                }
+            );
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + " algorithmicTracking failed: " + t.getMessage());
         }
     }
 

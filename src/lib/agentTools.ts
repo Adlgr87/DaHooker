@@ -22,6 +22,7 @@ export interface AgentToolContext {
   xposedStatus: () => Promise<string>;
   toggleHook: (hook: string) => Promise<string>;
   fridaControl: (action: 'start' | 'stop' | 'status') => Promise<string>;
+  analyzeSo: (path: string) => Promise<string>;
 }
 
 export const HOOK_KEYS = [
@@ -113,6 +114,7 @@ const TOOL_DEFINITIONS: AgentTool[] = [
               'android-tools',
               'git',
               'python',
+              'binutils',
             ],
           },
         },
@@ -157,6 +159,21 @@ const TOOL_DEFINITIONS: AgentTool[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'analyze_so',
+      description:
+        'Analyze an ELF/.so library on the device (ELF header, sections, exports, imports, JNI symbols, strings). Requires root or Termux binutils.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute path to the .so file' },
+        },
+        required: ['path'],
+      },
+    },
+  },
 ];
 
 type ToolName =
@@ -166,7 +183,8 @@ type ToolName =
   | 'install_tool'
   | 'xposed_status'
   | 'toggle_hook'
-  | 'frida_control';
+  | 'frida_control'
+  | 'analyze_so';
 
 async function executeTool(
   name: ToolName,
@@ -190,6 +208,8 @@ async function executeTool(
       return context.fridaControl(
         (args.action as 'start' | 'stop' | 'status') ?? 'status',
       );
+    case 'analyze_so':
+      return context.analyzeSo(String(args.path ?? ''));
     default:
       return `Unknown tool: ${String(name)}`;
   }

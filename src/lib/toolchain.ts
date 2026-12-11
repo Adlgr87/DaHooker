@@ -138,6 +138,16 @@ export const TOOLS: ToolDefinition[] = [
     termuxPackage: 'python',
     termuxBinary: 'python',
   },
+  {
+    id: 'binutils',
+    name: 'binutils (readelf/objdump/nm/strings)',
+    description: 'ELF analysis tools used by the SO Analysis viewer.',
+    target: 'termux',
+    check: 'ls /data/data/com.termux/files/usr/bin/readelf 2>/dev/null',
+    install: 'pkg install -y binutils',
+    termuxPackage: 'binutils',
+    termuxBinary: 'readelf',
+  },
 ];
 
 export function getTool(id: string): ToolDefinition | undefined {

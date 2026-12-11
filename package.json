@@ -9,7 +9,8 @@
     "test": "npm i --silent && tsc --noEmit && eslint --cache && vitest run --reporter=dot --silent && vite build -l error && cp dist/index.html dist/404.html && echo 'All tests passed!'",
     "cap:add:android": "npx cap add android",
     "cap:sync": "npm run build && npx cap sync && node scripts/patch-cap-config.mjs",
-    "android:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug"
+    "android:prepare": "node scripts/prepare-android.mjs",
+    "android:apk": "npm run build && npm run android:prepare && cd android && chmod +x gradlew && ./gradlew assembleDebug"
   },
   "dependencies": {
     "@capacitor/app": "^9.0.2",
