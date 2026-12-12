@@ -29,4 +29,6 @@ dependencies {
     implementation 'com.capacitorjs:core:9.1.1'
     // Provided at runtime by LSPosed / Vector / classic Xposed.
     compileOnly 'de.robv.android.xposed:api:82'
+    // Modern libxposed API (used by ModernHook when the API 102 variant is selected).
+    compileOnly 'io.github.libxposed:api:102.0.0'
 }

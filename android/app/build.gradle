@@ -7,6 +7,28 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+// Release signing: reads android/key.properties (never committed).
+// Create it with:
+//   keytool -genkeypair -v -keystore android/release.jks -keyalg RSA \
+//     -keysize 2048 -validity 10000 -alias jsxposedx
+// then fill android/key.properties (see key.properties.example).
+def keyPropertiesFile = rootProject.file("key.properties")
+def hasReleaseKey = keyPropertiesFile.exists()
+if (hasReleaseKey) {
+    def keyProps = new Properties()
+    keyPropertiesFile.withInputStream { stream -> keyProps.load(stream) }
+    android {
+        signingConfigs {
+            release {
+                storeFile file(keyProps['storeFile'])
+                storePassword keyProps['storePassword']
+                keyAlias keyProps['keyAlias']
+                keyPassword keyProps['keyPassword']
+            }
+        }
+    }
+}
+
 android {
     namespace = "com.jsxposedx.web"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -26,6 +48,9 @@ android {
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseKey) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }

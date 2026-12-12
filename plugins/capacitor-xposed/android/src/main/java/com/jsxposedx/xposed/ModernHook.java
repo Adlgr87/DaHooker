@@ -1,0 +1,324 @@
+package com.jsxposedx.xposed;
+
+import android.app.Activity;
+import android.app.ActivityThread;
+import android.app.Application;
+import android.app.Dialog;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.WindowManager;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
+
+/**
+ * Modern libxposed API 102 entry point for LSPosed 2.x and Vector.
+ *
+ * Registered through `META-INF/xposed/java_init.list` (resources, not assets).
+ * Mirrors the hooks implemented by {@link MainHook} (legacy API 82) using the
+ * type-safe {@link XposedModule} lifecycle.
+ */
+public class ModernHook extends XposedModule {
+
+    private static final String TAG = "JsxposedXWeb102";
+    private static final String PACKAGE = "com.jsxposedx.web";
+
+    private static class Config {
+        boolean hideRoot;
+        boolean removeScreenshotDetection;
+        boolean hideXposed;
+        List<String> hideApps = new ArrayList<>();
+        String modifiedVersion;
+        boolean injectTip;
+        boolean removeDialogs;
+        boolean removeCaptureDetection;
+        boolean algorithmicTracking;
+    }
+
+    @Override
+    public void onPackageLoaded(@NonNull PackageLoadedParam param) {
+        if (!PACKAGE.equals(param.getPackageName())) return;
+        if (!param.isFirstPackage()) return;
+
+        Config config = readConfig();
+        List<String> applied = new ArrayList<>();
+        ClassLoader cl = param.getDefaultClassLoader();
+
+        try {
+            if (config.hideRoot) {
+                hookHideRoot(cl);
+                applied.add("hideRoot");
+            }
+            if (config.removeScreenshotDetection) {
+                hookScreenshot(cl);
+                applied.add("removeScreenshotDetection");
+            }
+            if (config.removeCaptureDetection) {
+                hookScreenshot(cl);
+                applied.add("removeCaptureDetection");
+            }
+            if (config.hideXposed) {
+                hookHideFramework(cl);
+                applied.add("hideXposed");
+            }
+            if (!config.hideApps.isEmpty()) {
+                hookHideApps(cl, config.hideApps);
+                applied.add("hideApps");
+            }
+            if (config.modifiedVersion != null && !config.modifiedVersion.isEmpty()) {
+                hookModifiedVersion(cl, config.modifiedVersion);
+                applied.add("modifiedVersion");
+            }
+            if (config.injectTip) {
+                hookInjectTip(cl);
+                applied.add("injectTip");
+            }
+            if (config.removeDialogs) {
+                hookRemoveDialogs(cl);
+                applied.add("removeDialogs");
+            }
+            if (config.algorithmicTracking) {
+                hookTracking(cl);
+                applied.add("algorithmicTracking");
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "hook installation failed: " + t.getMessage(), t);
+        }
+
+        writeState(applied);
+    }
+
+    private void hookHideRoot(ClassLoader cl) throws Exception {
+        hook(cl.loadClass("java.io.File").getDeclaredMethod("exists"))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                Object self = chain.getThis();
+                if (!(self instanceof File)) return chain.proceed();
+                String path = ((File) self).getAbsolutePath();
+                if (path == null) return chain.proceed();
+                String lower = path.toLowerCase();
+                if (lower.endsWith("/su")
+                    || lower.contains("/magisk")
+                    || lower.contains("/xbin/su")
+                    || lower.contains("/sbin/su")
+                    || lower.contains("busybox")
+                    || lower.contains("supersu")
+                    || lower.contains("topjohnwu")) {
+                    return false;
+                }
+                return chain.proceed();
+            });
+    }
+
+    private void hookScreenshot(ClassLoader cl) throws Exception {
+        hook(cl.loadClass("android.view.Window")
+                .getDeclaredMethod("setFlags", int.class, int.class))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                int flags = (int) chain.getArg(0);
+                int mask = (int) chain.getArg(1);
+                if ((mask & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                    chain.setArg(0, flags & ~WindowManager.LayoutParams.FLAG_SECURE);
+                }
+                return chain.proceed();
+            });
+    }
+
+    private void hookHideFramework(ClassLoader cl) throws Exception {
+        hook(cl.loadClass("android.app.ApplicationPackageManager")
+                .getDeclaredMethod("getPackageInfo", String.class, int.class))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                String pkg = (String) chain.getArg(0);
+                if (pkg != null && (pkg.toLowerCase().contains("xposed")
+                    || pkg.toLowerCase().contains("lsposed")
+                    || pkg.toLowerCase().contains("vector")
+                    || pkg.toLowerCase().contains("magisk"))) {
+                    throw new PackageManager.NameNotFoundException(pkg);
+                }
+                return chain.proceed();
+            });
+    }
+
+    private void hookHideApps(ClassLoader cl, List<String> packages) throws Exception {
+        hook(cl.loadClass("android.app.ApplicationPackageManager")
+                .getDeclaredMethod("getPackageInfo", String.class, int.class))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                String pkg = (String) chain.getArg(0);
+                if (pkg != null && packages.contains(pkg)) {
+                    throw new PackageManager.NameNotFoundException(pkg);
+                }
+                return chain.proceed();
+            });
+    }
+
+    private void hookModifiedVersion(ClassLoader cl, final String version) throws Exception {
+        hook(cl.loadClass("android.app.ApplicationPackageManager")
+                .getDeclaredMethod("getPackageInfo", String.class, int.class))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                Object info = chain.proceed();
+                if (info instanceof PackageInfo) {
+                    ((PackageInfo) info).versionName = version;
+                }
+                return info;
+            });
+    }
+
+    private void hookInjectTip(ClassLoader cl) throws Exception {
+        hook(cl.loadClass("android.app.Activity")
+                .getDeclaredMethod("onCreate", Bundle.class))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                Object result = chain.proceed();
+                Object self = chain.getThis();
+                if (self instanceof Activity) {
+                    showTip((Activity) self);
+                }
+                return result;
+            });
+    }
+
+    private void hookRemoveDialogs(ClassLoader cl) throws Exception {
+        hook(cl.loadClass("android.app.Dialog").getDeclaredMethod("show"))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> null);
+    }
+
+    private void hookTracking(ClassLoader cl) throws Exception {
+        hook(cl.loadClass("java.net.URL").getDeclaredMethod("openConnection"))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                Object self = chain.getThis();
+                if (!(self instanceof URL)) return chain.proceed();
+                String host = ((URL) self).getHost();
+                if (host == null) return chain.proceed();
+                String lower = host.toLowerCase();
+                if (lower.matches(".*(analytics|telemetry|crashlytics|firebase|ads|"
+                    + "tracking|metrics|collect|logging|amplitude|mixpanel|segment).*")) {
+                    throw new IOException("blocked by JsxposedX Web: " + host);
+                }
+                return chain.proceed();
+            });
+    }
+
+    private void showTip(final Activity activity) {
+        final String text = "JsxposedX Web · hooking activo";
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && Settings.canDrawOverlays(activity)) {
+                WindowManager wm =
+                    (WindowManager) activity.getSystemService(android.content.Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    TextView view = new TextView(activity);
+                    view.setText(text);
+                    view.setTextColor(0xFFFFFFFF);
+                    view.setBackgroundColor(0xCC1976D2);
+                    view.setPadding(32, 24, 32, 24);
+                    WindowManager.LayoutParams params = new WindowManager.LayoutParams();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+                    } else {
+                        params.type = WindowManager.LayoutParams.TYPE_PHONE;
+                    }
+                    params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    params.width = WindowManager.LayoutParams.WRAP_CONTENT;
+                    params.height = WindowManager.LayoutParams.WRAP_CONTENT;
+                    wm.addView(view, params);
+                    return;
+                }
+            }
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Toast.makeText(activity, text, Toast.LENGTH_SHORT).show();
+                    } catch (Throwable ignored) {
+                        // Activity may be gone
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "showTip failed: " + t.getMessage(), t);
+        }
+    }
+
+    // ── config / state persistence ────────────────────────────────────────────
+
+    private File filesDir() {
+        Application app = (Application) ActivityThread.currentApplication();
+        return app.getFilesDir();
+    }
+
+    private Config readConfig() {
+        Config config = new Config();
+        try {
+            File file = new File(filesDir(), "xposed_config.json");
+            if (!file.exists()) return config;
+            StringBuilder builder = new StringBuilder();
+            try (FileReader reader = new FileReader(file)) {
+                char[] buffer = new char[4096];
+                int read;
+                while ((read = reader.read(buffer)) != -1) {
+                    builder.append(buffer, 0, read);
+                }
+            }
+            JSONObject json = new JSONObject(builder.toString());
+            config.hideRoot = json.optBoolean("hideRoot", false);
+            config.removeScreenshotDetection = json.optBoolean("removeScreenshotDetection", false);
+            config.hideXposed = json.optBoolean("hideXposed", false);
+            config.injectTip = json.optBoolean("injectTip", false);
+            config.removeDialogs = json.optBoolean("removeDialogs", false);
+            config.removeCaptureDetection = json.optBoolean("removeCaptureDetection", false);
+            config.algorithmicTracking = json.optBoolean("algorithmicTracking", false);
+            config.modifiedVersion = json.optString("modifiedVersion", null);
+            JSONArray apps = json.optJSONArray("hideApps");
+            if (apps != null) {
+                for (int i = 0; i < apps.length(); i++) {
+                    config.hideApps.add(apps.getString(i));
+                }
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "readConfig failed: " + t.getMessage(), t);
+        }
+        return config;
+    }
+
+    private void writeState(List<String> applied) {
+        try {
+            JSONObject json = new JSONObject();
+            json.put("module", "JsxposedX Web (API 102)");
+            json.put("package", PACKAGE);
+            json.put("hooks", new JSONArray(applied));
+            json.put("time", System.currentTimeMillis());
+            File file = new File(filesDir(), "xposed_state.json");
+            try (FileWriter writer = new FileWriter(file, false)) {
+                writer.write(json.toString());
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "writeState failed: " + t.getMessage(), t);
+        }
+    }
+}

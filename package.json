@@ -10,7 +10,10 @@
     "cap:add:android": "npx cap add android",
     "cap:sync": "npm run build && npx cap sync && node scripts/patch-cap-config.mjs",
     "android:prepare": "node scripts/prepare-android.mjs",
-    "android:apk": "npm run build && npm run android:prepare && cd android && chmod +x gradlew && ./gradlew assembleDebug"
+    "android:apk": "npm run build && npm run android:prepare && cd android && chmod +x gradlew && ./gradlew assembleDebug",
+    "android:release": "npm run build && npm run android:prepare && cd android && chmod +x gradlew && ./gradlew assembleRelease",
+    "xposed:api102": "node scripts/set-xposed-api.mjs 102",
+    "xposed:legacy": "node scripts/set-xposed-api.mjs legacy"
   },
   "dependencies": {
     "@capacitor/app": "^9.0.2",

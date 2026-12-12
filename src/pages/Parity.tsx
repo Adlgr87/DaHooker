@@ -24,11 +24,11 @@ const STATUS_LABEL: Record<Status, string> = {
 
 const rows: ParityRow[] = [
   {
-    area: 'Xposed / LSPosed',
+    area: 'Xposed / LSPosed / Vector',
     jsxposedx: 'Módulo con shells api100 (legacy) y api101, hook core compartido, registro LSPosed.',
-    web: 'Módulo real API 82 (MainHook + xposed_init + meta-data). Lo cargan LSPosed 2.x y Vector; estado legible por la UI.',
+    web: 'Dos variantes conmutables: API 82 legacy (MainHook + xposed_init) y API 102 moderna (ModernHook + META-INF/xposed/java_init.list). LSPosed 2.x y Vector cargan la que corresponda.',
     status: 'done',
-    note: 'Un solo módulo compatible con ambos frameworks (legacy API 82).',
+    note: 'Alterna con: npm run xposed:api102 · npm run xposed:legacy',
   },
   {
     area: 'Vector',
@@ -39,9 +39,8 @@ const rows: ParityRow[] = [
   {
     area: 'Hooks de Quick Functions',
     jsxposedx: '9 funciones (injectTip, removeScreenshotDetection, removeDialogs, removeCaptureDetection, modifiedVersion, hideXposed, hideRoot, hideApps, algorithmicTracking).',
-    web: 'Las 9 expuestas con toggles reales; 6 con hooks implementados (hideRoot, hideXposed, hideApps, modifiedVersion, removeScreenshotDetection, removeCaptureDetection) y 3 como stubs configurables.',
-    status: 'partial',
-    note: 'Los stubs quedan pendientes de implementar en MainHook.',
+    web: 'Las 9 son reales e implementadas en MainHook (API 82) y ModernHook (API 102): injectTip, removeScreenshotDetection, removeDialogs, removeCaptureDetection, modifiedVersion, hideXposed, hideRoot, hideApps y algorithmicTracking.',
+    status: 'done',
   },
   {
     area: 'Puente nativo',

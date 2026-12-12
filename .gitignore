@@ -10,3 +10,8 @@ node_modules
 .env
 .env.*
 !.env.example
+
+# Android signing keys (never commit)
+*.jks
+*.keystore
+android/key.properties

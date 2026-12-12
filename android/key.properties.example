@@ -1,0 +1,9 @@
+# Release signing for JsxposedX Web.
+# Copy this file to android/key.properties and fill in your own values.
+# Generate the keystore with:
+#   keytool -genkeypair -v -keystore android/release.jks -keyalg RSA -keysize 2048 \
+#     -validity 10000 -alias jsxposedx
+storeFile=release.jks
+storePassword=changeit
+keyAlias=jsxposedx
+keyPassword=changeit

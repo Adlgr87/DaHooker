@@ -12,6 +12,10 @@
 #   public *;
 #}
 
+# JsxposedX Web local Capacitor plugins (registered through packageClassList)
+-keep class com.jsxposedx.privileges.** { *; }
+-keep class com.jsxposedx.xposed.** { *; }
+
 # Uncomment this to preserve the line number information for
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable
