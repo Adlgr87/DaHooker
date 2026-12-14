@@ -1,5 +1,5 @@
 /**
- * ELF / .so analysis for JsxposedX Web.
+ * ELF / .so analysis for DaHooker.
  *
  * Runs `readelf`/`nm`/`strings` (Termux `binutils` when available) through the
  * privileged shell and splits the output into the sections the UI shows:

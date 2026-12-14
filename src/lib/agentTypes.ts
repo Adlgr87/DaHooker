@@ -1,5 +1,5 @@
 /**
- * Agent-facing types and parsing helpers for JsxposedX Web.
+ * Agent-facing types and parsing helpers for DaHooker.
  *
  * - Skills: agent skills stored as text in the most common formats
  *   (plain text, markdown, YAML, JSON) or imported from JSON/URL.
@@ -190,7 +190,7 @@ export function skillToMarkdown(skill: AgentSkill): string {
 /** Build the agent manifest JSON the app exposes for remote agent connections. */
 export function buildAgentManifest(state: AgentState): Record<string, unknown> {
   return {
-    name: 'JsxposedX Web',
+    name: 'DaHooker',
     type: 'agent',
     description:
       'Free web-based Nostr client for Xposed/LSPosed, Frida and AI Reverse workflows. Bring your own LLM, add agent skills, and connect via MCP.',

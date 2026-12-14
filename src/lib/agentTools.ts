@@ -1,7 +1,7 @@
 import type { LLMConfig } from '@/lib/agentTypes';
 
 /**
- * Agentic tool-calling for JsxposedX Web.
+ * Agentic tool-calling for DaHooker.
  *
  * The LLM can invoke real on-device tools: privileged shell execution, Termux
  * commands, toolchain verification/installation, Xposed hook toggles and

@@ -93,7 +93,7 @@ function PrivilegeCard({
 
 const Index = () => {
   useSeoMeta({
-    title: 'JsxposedX Web — Free Xposed, Frida and AI Reverse toolkit',
+    title: 'DaHooker — Free Xposed, Frida and AI Reverse toolkit',
     description:
       'A free, open-source web client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
   });
@@ -131,9 +131,7 @@ const Index = () => {
             <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
               <Plug className="size-4" />
             </span>
-            <span>
-              JsxposedX <span className="text-muted-foreground">Web</span>
-            </span>
+            <span>DaHooker</span>
           </Link>
           <nav className="flex items-center gap-1 text-sm">
             <Button asChild variant="ghost" size="sm">
@@ -164,7 +162,7 @@ const Index = () => {
               Free &amp; open source · root + Shizuku
             </Badge>
             <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
-              JsxposedX <span className="text-primary">Web</span>
+              DaHooker
             </h1>
             <p className="mt-4 text-lg text-muted-foreground">
               A free, permissionless toolkit for Xposed/LSPosed, Frida and AI-assisted
@@ -571,7 +569,7 @@ const Index = () => {
 
       <footer className="border-t">
         <div className="container flex flex-col items-center justify-between gap-3 py-6 text-sm text-muted-foreground sm:flex-row">
-          <span>JsxposedX Web — free and open source.</span>
+          <span>DaHooker — free and open source.</span>
           <span className="flex items-center gap-2">
             <Link to="/settings" className="inline-flex items-center gap-1 hover:text-foreground">
               <Settings className="size-3.5" /> Settings

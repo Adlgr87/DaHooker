@@ -1,11 +1,12 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
-// JsxposedX Web — Capacitor native wrapper.
+// DaHooker — Capacitor native wrapper.
 // The appId is a reverse-DNS identifier and cannot be changed after publishing.
+// Keep applicationId com.jsxposedx.web: it is the Xposed module identity.
 
 const config: CapacitorConfig = {
   appId: 'com.jsxposedx.web',
-  appName: 'JsxposedX Web',
+  appName: 'DaHooker',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

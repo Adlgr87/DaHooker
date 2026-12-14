@@ -1,5 +1,5 @@
 {
-  "name": "JsxposedX Web",
+  "name": "DaHooker",
   "type": "agent",
   "description": "Free web-based Nostr client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.",
   "version": "1.0.0",

@@ -113,9 +113,9 @@ const statusClass: Record<Status, string> = {
 
 export function Parity() {
   useSeoMeta({
-    title: 'Parity — JsxposedX Web vs JsxposedX',
+    title: 'Parity — DaHooker vs JsxposedX',
     description:
-      'Feature-by-feature comparison between the original JsxposedX Android app and JsxposedX Web, including Xposed/LSPosed, Vector, Frida, Termux, AI and skills.',
+      'Feature-by-feature comparison between the original JsxposedX Android app and DaHooker, including Xposed/LSPosed, Vector, Frida, Termux, AI and skills.',
   });
 
   const done = rows.filter((row) => row.status === 'done' || row.status === 'added').length;

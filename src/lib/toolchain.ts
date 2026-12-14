@@ -1,5 +1,5 @@
 /**
- * Device toolchain definitions for JsxposedX Web.
+ * Device toolchain definitions for DaHooker.
  *
  * Every entry has a real `check` command (run through the privileged shell)
  * and a real `install` command. `target` tells the UI where the tool lives:
