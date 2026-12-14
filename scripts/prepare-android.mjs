@@ -45,8 +45,8 @@ const capacitorConfig = {
     'com.capacitorjs.plugins.haptics.HapticsPlugin',
     'com.capacitorjs.plugins.keyboard.KeyboardPlugin',
     'com.capacitorjs.plugins.share.SharePlugin',
-    'PrivilegesPlugin',
-    'XposedStatusPlugin',
+    'com.jsxposedx.privileges.PrivilegesPlugin',
+    'com.jsxposedx.xposed.XposedStatusPlugin',
   ],
 };
 writeFileSync(

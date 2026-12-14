@@ -2,10 +2,10 @@ apply plugin: 'com.android.library'
 
 android {
     namespace "com.jsxposedx.privileges"
-    compileSdk 36
+    compileSdk rootProject.ext.has('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 37
 
     defaultConfig {
-        minSdk 23
+        minSdk rootProject.ext.has('minSdkVersion') ? rootProject.ext.minSdkVersion : 26
     }
 
     compileOptions {
@@ -20,7 +20,8 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.capacitorjs:core:9.1.1'
+    // Use the Capacitor Android project already included by the app.
+    implementation project(':capacitor-android')
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
 }

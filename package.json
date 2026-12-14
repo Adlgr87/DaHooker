@@ -1,16 +1,16 @@
 {
   "name": "dahooker",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "npm i --silent && vite",
     "build": "npm i --silent && vite build -l error && cp dist/index.html dist/404.html && echo 'Project built successfully!'",
     "test": "npm i --silent && tsc --noEmit && eslint --cache && vitest run --reporter=dot --silent && vite build -l error && cp dist/index.html dist/404.html && echo 'All tests passed!'",
     "cap:add:android": "npx cap add android",
-    "cap:sync": "npm run build && npx cap sync && node scripts/patch-cap-config.mjs",
-    "android:prepare": "node scripts/prepare-android.mjs",
-    "android:apk": "npm run build && npm run android:prepare && cd android && chmod +x gradlew && ./gradlew assembleDebug",
+    "cap:sync": "npm run build && npx cap sync android && node scripts/patch-cap-config.mjs",
+    "android:prepare": "npm run cap:sync",
+    "android:apk": "npm run build && npx cap sync android && cd android && chmod +x gradlew && ./gradlew assembleDebug",
     "android:release": "npm run build && npm run android:prepare && cd android && chmod +x gradlew && ./gradlew assembleRelease",
     "xposed:api102": "node scripts/set-xposed-api.mjs 102",
     "xposed:legacy": "node scripts/set-xposed-api.mjs legacy"
