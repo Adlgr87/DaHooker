@@ -1,5 +1,5 @@
 import { useSearchParams } from 'react-router-dom';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { useAgentState } from '@/components/AgentProvider';
 import { usePrivileges } from '@/hooks/usePrivileges';
@@ -45,8 +45,84 @@ const quickFunctions: QuickFunction[] = [
   { key: 'algorithmicTracking', description: 'Neutralize algorithmic tracking and telemetry calls.' },
 ];
 
+function TargetPicker({
+  label,
+  description,
+  selected,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  selected: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const privileges = usePrivileges();
+  const [packages, setPackages] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const result = await privileges.exec('sh', [
+      '-c',
+      'pm list packages -3 2>/dev/null | sed "s/package://" | sort',
+    ]);
+    if (result?.stdout) {
+      setPackages(result.stdout.split('\n').map((line) => line.trim()).filter(Boolean));
+    }
+    setLoading(false);
+  }, [privileges]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const toggle = (pkg: string) => {
+    onChange(selected.includes(pkg)
+      ? selected.filter((item) => item !== pkg)
+      : [...selected, pkg]);
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <div>
+          <CardTitle className="text-sm">{label}</CardTitle>
+          <CardDescription className="text-xs">{description}</CardDescription>
+        </div>
+        <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
+          {loading ? 'Cargando…' : 'Recargar'}
+        </Button>
+      </div>
+      <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
+        {packages.length === 0 && (
+          <p className="text-xs text-muted-foreground">
+            {loading ? 'Listando apps…' : 'Sin apps. Requiere root/Shizuku.'}
+          </p>
+        )}
+        {packages.map((pkg) => (
+          <label key={pkg} className="flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={selected.includes(pkg)}
+              onChange={() => toggle(pkg)}
+            />
+            <span className="font-mono">{pkg}</span>
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {selected.length} seleccionada(s). Además, añade los paquetes al scope del módulo
+        en LSPosed/Vector.
+      </p>
+    </div>
+  );
+}
+
 function QuickFunctions() {
   const xposed = useXposed();
+  const [version, setVersion] = useState('');
+
+  const versionValid = /^\d+(\.\d+)*$/.test(version);
 
   return (
     <div className="space-y-4">
@@ -89,11 +165,87 @@ function QuickFunctions() {
           );
         })}
       </div>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Objetivos y funciones avanzadas</CardTitle>
+          <CardDescription>
+            Los hooks actúan sobre esta app y sobre los paquetes objetivo. Sin root, la
+            configuración compartida no se puede escribir y los objetivos no recibirán los
+            hooks.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <TargetPicker
+            label="Paquetes objetivo (targets)"
+            description="Procesos adicionales donde se aplican los hooks."
+            selected={xposed.config.targets ?? []}
+            onChange={(next) => void xposed.setTargets(next)}
+          />
+          <TargetPicker
+            label="Ocultar apps (hideApps)"
+            description="Paquetes que el proceso objetivo no verá en PackageManager."
+            selected={xposed.config.hideApps ?? []}
+            onChange={(next) => void xposed.setHideApps(next)}
+          />
+          <div className="space-y-2">
+            <CardTitle className="text-sm">Versión modificada (modifiedVersion)</CardTitle>
+            <CardDescription className="text-xs">
+              Spoof del versionName reportado por PackageManager.
+            </CardDescription>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={version}
+                onChange={(event) => setVersion(event.target.value)}
+                placeholder="1.2.3"
+                className="font-mono text-xs"
+              />
+              <Button
+                variant="outline"
+                disabled={!versionValid || xposed.busy}
+                onClick={() => void xposed.setModifiedVersion(version)}
+              >
+                Aplicar
+              </Button>
+            </div>
+            {version && !versionValid && (
+              <p className="text-xs text-destructive">Formato inválido: 1, 1.2, 1.2.3…</p>
+            )}
+            {xposed.config.modifiedVersion && (
+              <p className="text-xs text-muted-foreground">
+                Actual: <span className="font-mono">{xposed.config.modifiedVersion}</span>
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void xposed.openApp('com.android.settings')}
+            >
+              Probar en Ajustes
+            </Button>
+            {xposed.config.injectTip && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void xposed.openOverlaySettings()}
+              >
+                Permitir overlay
+              </Button>
+            )}
+            {!xposed.sharedConfig && xposed.isNative && (
+              <Badge variant="secondary">Sin root: objetivos no aplican</Badge>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
       <Alert>
-        <AlertTitle>Apply hooks</AlertTitle>
+        <AlertTitle>Aplicar hooks</AlertTitle>
         <AlertDescription>
-          After toggling, force-stop and reopen this app (or reboot if the system framework
-          is scoped) so LSPosed/Vector reloads the module with the new configuration.
+          Tras cambiar la configuración, fuerza el cierre y reapertura de la app (o reinicia
+          si el scope incluye el system framework) para que LSPosed/Vector recargue el
+          módulo.
         </AlertDescription>
       </Alert>
     </div>

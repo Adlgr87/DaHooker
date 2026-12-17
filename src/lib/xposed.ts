@@ -22,16 +22,35 @@ export interface XposedState {
   module?: string;
 }
 
+/** Hooks that are simple booleans and can be toggled directly. */
+export type BooleanHook =
+  | 'hideRoot'
+  | 'hideXposed'
+  | 'removeScreenshotDetection'
+  | 'removeCaptureDetection'
+  | 'removeDialogs'
+  | 'removeDialogsStrict'
+  | 'injectTip'
+  | 'algorithmicTracking';
+
 export interface XposedConfig {
   hideRoot?: boolean;
+  hideXposed?: boolean;
   removeScreenshotDetection?: boolean;
   removeCaptureDetection?: boolean;
-  hideXposed?: boolean;
-  hideApps?: string[];
-  modifiedVersion?: string;
-  injectTip?: boolean;
   removeDialogs?: boolean;
+  /** When true, removeDialogs blocks every dialog (risky). Default false. */
+  removeDialogsStrict?: boolean;
+  injectTip?: boolean;
   algorithmicTracking?: boolean;
+  /** Packages hidden from the hooked process. */
+  hideApps?: string[];
+  /** Spoofed versionName. */
+  modifiedVersion?: string;
+  /** Extra packages the hooks act on (LSPosed scope is still required). */
+  targets?: string[];
+  /** Telemetry hosts blocked by algorithmicTracking. */
+  blockedHosts?: string[];
 }
 
 export interface XposedStatusPlugin {
@@ -42,9 +61,10 @@ export interface XposedStatusPlugin {
     versionName: string;
   }>;
   openApp(options: { package: string }): Promise<void>;
+  openOverlaySettings(): Promise<void>;
   getState(): Promise<XposedState>;
   getConfig(): Promise<{ config: XposedConfig }>;
-  setConfig(options: { config: XposedConfig }): Promise<void>;
+  setConfig(options: { config: XposedConfig }): Promise<{ sharedConfig: boolean }>;
   runInTermux(options: { command: string }): Promise<{ queued: boolean }>;
 }
 
@@ -58,6 +78,9 @@ const xposedStatusWeb: XposedStatusPlugin = {
   async openApp() {
     /* no-op on web */
   },
+  async openOverlaySettings() {
+    /* no-op on web */
+  },
   async getState() {
     return { loaded: false, hooks: [] };
   },
@@ -65,7 +88,7 @@ const xposedStatusWeb: XposedStatusPlugin = {
     return { config: {} };
   },
   async setConfig() {
-    /* no-op on web */
+    return { sharedConfig: false };
   },
   async runInTermux() {
     throw new Error('Termux requires the native Android app.');

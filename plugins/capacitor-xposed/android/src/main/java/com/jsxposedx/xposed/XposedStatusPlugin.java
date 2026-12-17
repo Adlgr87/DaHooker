@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.provider.Settings;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -19,9 +20,12 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Capacitor bridge for the JsxposedX Web Xposed module and device integrations.
@@ -38,6 +42,7 @@ public class XposedStatusPlugin extends Plugin {
 
     private static final String STATE_FILE = "xposed_state.json";
     private static final String CONFIG_FILE = "xposed_config.json";
+    private static final String SHARED_CONFIG = "/data/local/tmp/jsxposedx/config.json";
     private static final String TERMUX_PACKAGE = "com.termux";
     private static final String TERMUX_SERVICE = "com.termux/com.termux.app.RunCommandService";
 
@@ -139,6 +144,19 @@ public class XposedStatusPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openOverlaySettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("openOverlaySettings failed: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
     public void getState(PluginCall call) {
         JSObject state = readFile(STATE_FILE);
         JSObject response = new JSObject();
@@ -157,7 +175,11 @@ public class XposedStatusPlugin extends Plugin {
 
     @PluginMethod
     public void getConfig(PluginCall call) {
-        JSObject config = readFile(CONFIG_FILE);
+        // The shared file (written with root) is the effective config for targets.
+        JSObject config = readFile(new File(SHARED_CONFIG));
+        if (config == null) {
+            config = readFile(CONFIG_FILE);
+        }
         JSObject response = new JSObject();
         response.put("config", config != null ? config : new JSObject());
         call.resolve(response);
@@ -170,11 +192,15 @@ public class XposedStatusPlugin extends Plugin {
             call.reject("config is required");
             return;
         }
-        if (!writeFile(CONFIG_FILE, config.toString())) {
+        String json = config.toString();
+        if (!writeFile(CONFIG_FILE, json)) {
             call.reject("Could not write config");
             return;
         }
-        call.resolve();
+        boolean shared = writeSharedConfig(json);
+        JSObject response = new JSObject();
+        response.put("sharedConfig", shared);
+        call.resolve(response);
     }
 
     @PluginMethod
@@ -228,8 +254,11 @@ public class XposedStatusPlugin extends Plugin {
     }
 
     private JSObject readFile(String name) {
+        return readFile(new File(getContext().getFilesDir(), name));
+    }
+
+    private JSObject readFile(File file) {
         try {
-            File file = new File(getContext().getFilesDir(), name);
             if (!file.exists()) return null;
             StringBuilder builder = new StringBuilder();
             try (FileReader reader = new FileReader(file)) {
@@ -242,6 +271,26 @@ public class XposedStatusPlugin extends Plugin {
             return new JSObject(builder.toString());
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * Mirrors the config to a world-readable path so hook processes injected into
+     * other apps can read it. Requires root; without it only filesDir is used.
+     */
+    private boolean writeSharedConfig(String json) {
+        try {
+            Process process = new ProcessBuilder("su", "-c",
+                "mkdir -p /data/local/tmp/jsxposedx && "
+                    + "cat > /data/local/tmp/jsxposedx/config.json && "
+                    + "chmod 644 /data/local/tmp/jsxposedx/config.json").start();
+            try (OutputStream os = process.getOutputStream()) {
+                os.write(json.getBytes(StandardCharsets.UTF_8));
+            }
+            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
+            return finished && process.exitValue() == 0;
+        } catch (Exception e) {
+            return false;
         }
     }
 
