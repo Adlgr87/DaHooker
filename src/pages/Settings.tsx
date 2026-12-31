@@ -1,8 +1,21 @@
 import { useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 
-import { useAgentState } from '@/components/AgentProvider';
+import { useAgentState } from '@/hooks/useAgentState';
 import { useToast } from '@/hooks/useToast';
+import { useXposed } from '@/hooks/useXposed';
+import { httpText } from '@/lib/http';
+import { testHttpMcpServer } from '@/lib/mcp';
+import {
+  buildLocalDownloadCommand,
+  buildLocalInstallCommand,
+  buildLocalStartCommand,
+  buildLocalStopCommand,
+  DEFAULT_LOCAL_MODEL_URL,
+  LOCAL_MODEL_BASE_URL,
+  LOCAL_MODEL_BYTES,
+  waitForLocalServer,
+} from '@/lib/localModel';
 import {
   buildAgentManifest,
   createAgentId,
@@ -19,6 +32,7 @@ import {
   type SkillFormat,
 } from '@/lib/agentTypes';
 
+import { AppHeader } from '@/components/AppHeader';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,6 +60,16 @@ const LLM_PROVIDERS: Array<{ value: LLMProvider; label: string; placeholder: str
     placeholder: 'https://api.openai.com/v1',
   },
   { value: 'anthropic', label: 'Anthropic', placeholder: 'https://api.anthropic.com' },
+  {
+    value: 'huggingface',
+    label: 'Hugging Face Inference',
+    placeholder: 'https://router.huggingface.co/v1',
+  },
+  {
+    value: 'local',
+    label: 'Local / Ollama / llama.cpp',
+    placeholder: 'http://127.0.0.1:8080/v1',
+  },
   { value: 'custom', label: 'Custom endpoint', placeholder: 'https://your-llm.example.com/v1' },
 ];
 
@@ -63,9 +87,13 @@ const selectClass =
 function LlmSettings() {
   const { state, setLLM } = useAgentState();
   const { toast } = useToast();
+  const xposed = useXposed();
   const [form, setForm] = useState<LLMConfig>(() => state.llm ?? emptyLLM);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [modelUrl, setModelUrl] = useState(DEFAULT_LOCAL_MODEL_URL);
+  const [localBusy, setLocalBusy] = useState<string | null>(null);
+  const [localMessage, setLocalMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const update = <K extends keyof LLMConfig>(key: K, value: LLMConfig[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -108,12 +136,34 @@ function LlmSettings() {
       }
       const endpoint =
         form.provider === 'anthropic' ? `${base}/v1/models` : `${base}/models`;
-      const response = await fetch(endpoint, { headers });
-      if (!response.ok) {
-        throw new Error(`${response.status} ${response.statusText}`);
+      let response = await httpText(endpoint, { headers, timeoutMs: 20_000 });
+
+      // Some local servers expose chat completions but not /models.
+      if (!response.ok && [404, 405].includes(response.status) && form.model.trim()) {
+        const chatEndpoint = form.provider === 'anthropic'
+          ? `${base}/v1/messages`
+          : `${base}/chat/completions`;
+        const body = form.provider === 'anthropic'
+          ? { model: form.model.trim(), max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
+          : { model: form.model.trim(), max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] };
+        response = await httpText(chatEndpoint, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          timeoutMs: 30_000,
+        });
       }
-      const data = (await response.json()) as { data?: unknown[] };
-      const count = Array.isArray(data.data) ? data.data.length : null;
+
+      if (!response.ok) {
+        throw new Error(`${response.status} ${response.text.slice(0, 300)}`);
+      }
+      let count: number | null = null;
+      try {
+        const data = JSON.parse(response.text) as { data?: unknown[] };
+        count = Array.isArray(data.data) ? data.data.length : null;
+      } catch {
+        count = null;
+      }
       setTestResult({
         ok: true,
         message: count === null ? 'Connection OK' : `Connection OK — ${count} model(s) available`,
@@ -128,14 +178,61 @@ function LlmSettings() {
     }
   };
 
+  const selectLocalEndpoint = () => {
+    setForm((prev) => ({
+      ...prev,
+      provider: 'local',
+      baseUrl: LOCAL_MODEL_BASE_URL,
+      apiKey: '',
+      model: 'local',
+    }));
+    setTestResult({ ok: true, message: 'Local endpoint selected. Save LLM to use it.' });
+  };
+
+  const runLocal = async (action: 'install' | 'download' | 'start' | 'stop') => {
+    setLocalBusy(action);
+    setLocalMessage(null);
+    try {
+      if (!xposed.isNative) throw new Error('Local runtime control requires the Android app.');
+      const commands = {
+        install: buildLocalInstallCommand(),
+        download: buildLocalDownloadCommand(modelUrl),
+        start: buildLocalStartCommand(modelUrl),
+        stop: buildLocalStopCommand(),
+      };
+      const result = await xposed.runInTermux(commands[action], {
+        waitForResult: action !== 'start',
+        timeoutMs: 600_000,
+      });
+      if (!result) throw new Error(xposed.error ?? 'Could not reach Termux.');
+      if (action === 'start') {
+        const ready = await waitForLocalServer();
+        if (!ready) throw new Error('llama-server did not become healthy within 120 seconds.');
+        selectLocalEndpoint();
+        setLocalMessage({ ok: true, text: 'Local llama-server is healthy on 127.0.0.1:8080.' });
+      } else {
+        const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+        setLocalMessage({
+          ok: (result.exitCode ?? 0) === 0,
+          text: `exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`,
+        });
+      }
+    } catch (error) {
+      setLocalMessage({ ok: false, text: error instanceof Error ? error.message : 'Local model action failed' });
+    } finally {
+      setLocalBusy(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h3 className="font-medium">Bring your own LLM (BYOK)</h3>
           <p className="text-sm text-muted-foreground">
-            Use any OpenAI-compatible endpoint, Anthropic, or your own server. Your key
-            stays in this browser.
+            Use any OpenAI-compatible endpoint, Anthropic, Hugging Face Inference, or a
+            local server. On Android the key is stored in Keystore-backed secure storage;
+            the web build uses localStorage.
           </p>
         </div>
         <Badge variant={state.llm ? 'default' : 'secondary'}>
@@ -161,8 +258,14 @@ function LlmSettings() {
                 onChange={(event) => {
                   const provider = event.target.value as LLMProvider;
                   const meta = LLM_PROVIDERS.find((item) => item.value === provider);
-                  update('provider', provider);
-                  if (meta && !form.baseUrl.trim()) update('baseUrl', meta.placeholder);
+                  const previousMeta = LLM_PROVIDERS.find((item) => item.value === form.provider);
+                  setForm((prev) => ({
+                    ...prev,
+                    provider,
+                    baseUrl: meta && (!prev.baseUrl.trim() || prev.baseUrl === previousMeta?.placeholder)
+                      ? meta.placeholder
+                      : prev.baseUrl,
+                  }));
                 }}
               >
                 {LLM_PROVIDERS.map((item) => (
@@ -204,7 +307,8 @@ function LlmSettings() {
               autoComplete="off"
             />
             <p className="text-xs text-muted-foreground">
-              Stored only in your browser (localStorage). Nothing is proxied by this app.
+              Stored in Keystore-backed secure storage on Android. The web build uses
+              localStorage; avoid saving keys in a shared browser profile.
             </p>
           </div>
 
@@ -239,6 +343,72 @@ function LlmSettings() {
               <AlertDescription>{testResult.message}</AlertDescription>
             </Alert>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Local GGUF model (Hugging Face → Termux)</CardTitle>
+          <CardDescription>
+            Download a compatible GGUF into Termux and run llama-server locally. No API key
+            leaves the device. The default Qwen2.5 1.5B Q4_K_M model is about{' '}
+            {(LOCAL_MODEL_BYTES / 1024 / 1024).toFixed(0)} MB; allow at least 3 GB of free storage.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="space-y-2">
+            <Label htmlFor="local-model-url">Hugging Face GGUF URL</Label>
+            <Input
+              id="local-model-url"
+              value={modelUrl}
+              onChange={(event) => setModelUrl(event.target.value)}
+              placeholder="https://huggingface.co/.../model-Q4_K_M.gguf"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              disabled={!xposed.isNative || localBusy !== null}
+              onClick={() => void runLocal('install')}
+            >
+              {localBusy === 'install' ? 'Installing…' : 'Install llama.cpp'}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={!xposed.isNative || localBusy !== null}
+              onClick={() => void runLocal('download')}
+            >
+              {localBusy === 'download' ? 'Downloading…' : 'Download model'}
+            </Button>
+            <Button
+              disabled={!xposed.isNative || localBusy !== null}
+              onClick={() => void runLocal('start')}
+            >
+              {localBusy === 'start' ? 'Starting…' : 'Start local server'}
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={!xposed.isNative || localBusy !== null}
+              onClick={() => void runLocal('stop')}
+            >
+              {localBusy === 'stop' ? 'Stopping…' : 'Stop'}
+            </Button>
+            <Button variant="ghost" onClick={selectLocalEndpoint}>
+              Use local endpoint
+            </Button>
+          </div>
+          {localMessage && (
+            <Alert variant={localMessage.ok ? 'default' : 'destructive'}>
+              <AlertTitle>{localMessage.ok ? 'Local model' : 'Local model error'}</AlertTitle>
+              <AlertDescription className="whitespace-pre-wrap break-words">
+                {localMessage.text}
+              </AlertDescription>
+            </Alert>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Requires Termux, the RUN_COMMAND permission and allow-external-apps=true. The server
+            binds only to 127.0.0.1:8080. Large models may exceed device RAM or be killed in background.
+          </p>
         </CardContent>
       </Card>
     </div>
@@ -311,20 +481,22 @@ function SkillsSettings() {
         throw new Error(`${response.status} ${response.statusText}`);
       }
       const text = await response.text();
-      let skill: AgentSkill;
+      let jsonSkills: AgentSkill[] | null = null;
       try {
-        const parsed = parseSkillJson(text);
-        parsed.forEach((item) => addSkill(item));
-        toast({ title: 'Skills imported', description: `${parsed.length} skill(s) from URL` });
-        setUrl('');
-        return;
+        jsonSkills = parseSkillJson(text);
       } catch {
         // Not a skill JSON document — treat as a plain-text skill.
+      }
+      if (jsonSkills) {
+        jsonSkills.forEach((item) => addSkill(item));
+        toast({ title: 'Skills imported', description: `${jsonSkills.length} skill(s) from URL` });
+        setUrl('');
+        return;
       }
       const detected = urlFormat === 'auto' ? detectSkillFormat(text) : urlFormat;
       const derivedName =
         url.split('/').filter(Boolean).pop()?.replace(/\.[a-z0-9]+$/i, '') || 'remote-skill';
-      skill = {
+      const skill: AgentSkill = {
         id: createAgentId('skill'),
         name: derivedName,
         description: `Imported from ${url.trim()}`,
@@ -542,6 +714,8 @@ function McpSettings() {
   const [jsonOpen, setJsonOpen] = useState(false);
   const [url, setUrl] = useState('');
   const [urlType, setUrlType] = useState<MCPType>('http');
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, string>>({});
 
   const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
   const manifestUrl = `${appUrl}/agent.json`;
@@ -576,6 +750,22 @@ function McpSettings() {
     setUrl('');
   };
 
+  const testServer = async (server: MCPServer) => {
+    setTestingId(server.id);
+    setTestResults((prev) => ({ ...prev, [server.id]: 'Testing…' }));
+    try {
+      const count = await testHttpMcpServer(server);
+      setTestResults((prev) => ({ ...prev, [server.id]: `Connected · ${count} tool(s)` }));
+    } catch (error) {
+      setTestResults((prev) => ({
+        ...prev,
+        [server.id]: error instanceof Error ? error.message : 'Connection failed',
+      }));
+    } finally {
+      setTestingId(null);
+    }
+  };
+
   const copy = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -591,8 +781,9 @@ function McpSettings() {
         <div>
           <h3 className="font-medium">MCP connections</h3>
           <p className="text-sm text-muted-foreground">
-            Connect this app to your MCP servers, and let remote agents connect to the
-            app through the URL and JSON manifest below.
+            HTTP MCP servers are initialized when the AI agent runs, and their tools
+            require approval before execution. SSE and stdio configurations are stored
+            for export but are not executed by this build.
           </p>
         </div>
         <Badge variant="secondary">{state.mcpServers.length} server(s)</Badge>
@@ -607,10 +798,20 @@ function McpSettings() {
                   <CardTitle className="font-mono text-sm">{server.name}</CardTitle>
                   <div className="flex items-center gap-2">
                     <Badge variant="outline">{server.type}</Badge>
+                    {server.type === 'http' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void testServer(server)}
+                        disabled={testingId === server.id}
+                      >
+                        {testingId === server.id ? 'Testing…' : 'Test'}
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-8"
+                      className="size-9"
                       onClick={() => {
                         removeMcpServer(server.id);
                         toast({ title: 'MCP server removed', description: server.name });
@@ -626,6 +827,9 @@ function McpSettings() {
                     ? `${server.command} ${(server.args ?? []).join(' ')}`.trim()
                     : server.url}
                 </CardDescription>
+                {testResults[server.id] && (
+                  <p className="text-xs text-muted-foreground">{testResults[server.id]}</p>
+                )}
               </CardHeader>
             </Card>
           ))}
@@ -696,10 +900,10 @@ function McpSettings() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Remote agent connection</CardTitle>
+          <CardTitle className="text-sm">Remote agent discovery</CardTitle>
           <CardDescription>
-            Give a remote agent either the URL or the JSON manifest to discover this app,
-            its skills, LLM and MCP capabilities.
+            The public manifest describes capabilities without API keys, MCP headers,
+            command arguments or skill contents. It is a discovery document, not an MCP server.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -736,11 +940,11 @@ function McpSettings() {
             </Button>
           </div>
           <Alert>
-            <AlertTitle>Bidirectional MCP</AlertTitle>
+            <AlertTitle>Public manifest</AlertTitle>
             <AlertDescription>
-              This app can act as an MCP client (connect to the servers above) and as an
-              MCP-compatible agent endpoint (remote agents use the URL or JSON manifest).
-              Skills listed in Settings → Skills are included in the manifest.
+              Downloads and copies use the redacted manifest. Private MCP headers and skill
+              contents never leave secure storage through this action.
+              Skill metadata (name, description, format and source) is listed; skill contents are not.
             </AlertDescription>
           </Alert>
         </CardContent>
@@ -754,7 +958,9 @@ export function Settings() {
   const tab = searchParams.get('tab') ?? 'llm';
 
   return (
-    <div className="container py-8">
+    <div className="min-h-screen bg-background">
+      <AppHeader />
+      <main className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Settings</h1>
         <p className="text-sm text-muted-foreground">
@@ -783,6 +989,7 @@ export function Settings() {
           <McpSettings />
         </TabsContent>
       </Tabs>
+      </main>
     </div>
   );
 }

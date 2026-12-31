@@ -34,6 +34,15 @@ export interface XposedConfig {
   algorithmicTracking?: boolean;
 }
 
+export interface TermuxResult {
+  queued: boolean;
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
+}
+
 export interface XposedStatusPlugin {
   detectFrameworks(): Promise<{ frameworks: FrameworkInfo[] }>;
   isPackageInstalled(options: { package: string }): Promise<{
@@ -45,7 +54,11 @@ export interface XposedStatusPlugin {
   getState(): Promise<XposedState>;
   getConfig(): Promise<{ config: XposedConfig }>;
   setConfig(options: { config: XposedConfig }): Promise<void>;
-  runInTermux(options: { command: string }): Promise<{ queued: boolean }>;
+  runInTermux(options: {
+    command: string;
+    waitForResult?: boolean;
+    timeoutMs?: number;
+  }): Promise<TermuxResult>;
 }
 
 const xposedStatusWeb: XposedStatusPlugin = {

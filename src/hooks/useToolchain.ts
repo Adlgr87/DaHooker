@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { usePrivileges } from '@/hooks/usePrivileges';
 import { useXposed } from '@/hooks/useXposed';
@@ -30,55 +30,59 @@ export function useToolchain() {
   );
 
   const verifyOne = useCallback(
-    async (tool: ToolDefinition) => {
+    async (tool: ToolDefinition): Promise<ToolStatus> => {
       setStatuses((prev) => ({ ...prev, [tool.id]: 'checking' }));
       if (!privileges.isNative) {
         setStatuses((prev) => ({ ...prev, [tool.id]: 'unknown' }));
-        return;
+        return 'unknown';
       }
       const ok = await runCheck(tool);
-      setStatuses((prev) => ({ ...prev, [tool.id]: ok ? 'installed' : 'missing' }));
+      const status: ToolStatus = ok ? 'installed' : 'missing';
+      setStatuses((prev) => ({ ...prev, [tool.id]: status }));
+      return status;
     },
     [privileges.isNative, runCheck],
   );
 
   const verifyAll = useCallback(async () => {
     setVerifying(true);
-    for (const tool of TOOLS) {
-      await verifyOne(tool);
+    const next: Record<string, ToolStatus> = {};
+    try {
+      for (const tool of TOOLS) {
+        next[tool.id] = await verifyOne(tool);
+      }
+      return next;
+    } finally {
+      setVerifying(false);
     }
-    setVerifying(false);
   }, [verifyOne]);
-
-  useEffect(() => {
-    if (privileges.isNative) {
-      void verifyAll();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [privileges.isNative]);
 
   const install = useCallback(
     async (tool: ToolDefinition) => {
       setBusyId(tool.id);
       try {
         if (tool.target === 'termux') {
-          const queued = await xposed.runInTermux(tool.install);
-          setOutput((prev) => ({
-            ...prev,
-            [tool.id]: queued
+          const result = await xposed.runInTermux(tool.install, {
+            waitForResult: true,
+            timeoutMs: 600_000,
+          });
+          const message = result
+            ? result.queued
               ? `Queued in Termux: ${tool.install}`
-              : 'Could not reach Termux. Install Termux + Termux:Tasker from F-Droid.',
-          }));
+              : `exit=${result.exitCode ?? 'unknown'}\n${[result.stdout, result.stderr].filter(Boolean).join('\n').trim() || 'Command finished (no output).'}`
+            : 'Could not reach Termux. Install Termux + Termux:Tasker from F-Droid.';
+          setOutput((prev) => ({ ...prev, [tool.id]: message }));
           await verifyOne(tool);
-          return;
+          return message;
         }
-        const result = await privileges.exec('sh', ['-c', tool.install]);
-        setOutput((prev) => ({
-          ...prev,
-          [tool.id]:
-            result?.stdout || result?.stderr || 'Command finished (no output).',
-        }));
+        const result = await privileges.exec('sh', ['-c', tool.install], {
+          timeoutMs: 600_000,
+          maxOutputBytes: 2 * 1024 * 1024,
+        });
+        const message = result?.stdout || result?.stderr || 'Command finished (no output).';
+        setOutput((prev) => ({ ...prev, [tool.id]: message }));
         await verifyOne(tool);
+        return message;
       } finally {
         setBusyId(null);
       }

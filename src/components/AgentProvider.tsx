@@ -1,12 +1,8 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
-import { useLocalStorage } from '@/hooks/useLocalStorage';
-import type {
-  AgentSkill,
-  AgentState,
-  LLMConfig,
-  MCPServer,
-} from '@/lib/agentTypes';
+import { useSecureLocalStorage } from '@/hooks/useSecureLocalStorage';
+import { AgentContext, type AgentContextValue } from '@/contexts/AgentContext';
+import type { AgentState } from '@/lib/agentTypes';
 
 const STORAGE_KEY = 'jsxpox:agent';
 
@@ -16,69 +12,30 @@ const defaultState: AgentState = {
   mcpServers: [],
 };
 
-export interface AgentContextValue {
-  state: AgentState;
-  setLLM: (llm: LLMConfig | null) => void;
-  addSkill: (skill: AgentSkill) => void;
-  removeSkill: (id: string) => void;
-  addMcpServer: (server: MCPServer) => void;
-  removeMcpServer: (id: string) => void;
-}
-
-const AgentContext = createContext<AgentContextValue | undefined>(undefined);
-
 export function AgentProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useLocalStorage<AgentState>(STORAGE_KEY, defaultState);
+  // Native builds keep the complete agent state (including the LLM API key)
+  // in Keystore-backed secure storage. Web builds keep the localStorage
+  // fallback and migrate the legacy plaintext value on first native read.
+  const [state, setState, ready] = useSecureLocalStorage<AgentState>(STORAGE_KEY, defaultState);
 
-  const setLLM = (llm: LLMConfig | null) => {
-    setState((prev) => ({ ...prev, llm }));
+  const value: AgentContextValue = {
+    state,
+    ready,
+    setLLM: (llm) => setState((prev) => ({ ...prev, llm })),
+    addSkill: (skill) => setState((prev) => ({ ...prev, skills: [...prev.skills, skill] })),
+    removeSkill: (id) =>
+      setState((prev) => ({
+        ...prev,
+        skills: prev.skills.filter((skill) => skill.id !== id),
+      })),
+    addMcpServer: (server) =>
+      setState((prev) => ({ ...prev, mcpServers: [...prev.mcpServers, server] })),
+    removeMcpServer: (id) =>
+      setState((prev) => ({
+        ...prev,
+        mcpServers: prev.mcpServers.filter((server) => server.id !== id),
+      })),
   };
 
-  const addSkill = (skill: AgentSkill) => {
-    setState((prev) => ({ ...prev, skills: [...prev.skills, skill] }));
-  };
-
-  const removeSkill = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      skills: prev.skills.filter((skill) => skill.id !== id),
-    }));
-  };
-
-  const addMcpServer = (server: MCPServer) => {
-    setState((prev) => ({
-      ...prev,
-      mcpServers: [...prev.mcpServers, server],
-    }));
-  };
-
-  const removeMcpServer = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      mcpServers: prev.mcpServers.filter((server) => server.id !== id),
-    }));
-  };
-
-  return (
-    <AgentContext.Provider
-      value={{
-        state,
-        setLLM,
-        addSkill,
-        removeSkill,
-        addMcpServer,
-        removeMcpServer,
-      }}
-    >
-      {children}
-    </AgentContext.Provider>
-  );
-}
-
-export function useAgentState(): AgentContextValue {
-  const context = useContext(AgentContext);
-  if (context === undefined) {
-    throw new Error('useAgentState must be used within an AgentProvider');
-  }
-  return context;
+  return <AgentContext.Provider value={value}>{children}</AgentContext.Provider>;
 }

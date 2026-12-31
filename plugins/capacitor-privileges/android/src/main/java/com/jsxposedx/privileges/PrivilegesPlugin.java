@@ -1,6 +1,7 @@
 package com.jsxposedx.privileges;
 
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
@@ -13,93 +14,170 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import rikka.shizuku.Shizuku;
 
-import java.io.BufferedReader;
-import java.io.File;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
- * PrivilegesPlugin — root + Shizuku bridge for JsxposedX Web.
+ * Root + Shizuku bridge with bounded, timeout-aware process execution.
  *
- * Exposes four methods to the Capacitor bridge:
- *   check()                  → { root, shizuku, shizukuRunning, shizukuPermission, sdkInt }
- *   exec({command, args})    → runs a command via Shizuku, root (su) or the normal shell
- *   requestShizukuPermission() → triggers the Shizuku permission dialog
- *   openShizukuApp()         → launches the Shizuku manager app
- *
- * Shizuku is preferred when available: it grants privileged execution without
- * full root. If Shizuku is not installed/running, it falls back to `su`, and
- * finally to a normal (unprivileged) shell so the web UI never crashes.
+ * Shizuku is preferred when available and permission has been granted. Root
+ * is verified by executing `su -c id`; the normal shell is the final fallback.
  */
 @CapacitorPlugin(name = "Privileges", requestCodes = { 1001 })
 public class PrivilegesPlugin extends Plugin {
 
     private static final int SHIZUKU_REQUEST_CODE = 1001;
     private static final String SHIZUKU_PACKAGE = "moe.shizuku.privileged.api";
+    private static final int DEFAULT_TIMEOUT_MS = 30_000;
+    private static final int MAX_TIMEOUT_MS = 600_000;
+    private static final int DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
+    private static final int MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+    private PluginCall pendingPermissionCall;
+    private Boolean cachedRoot;
+
+    private final Shizuku.OnRequestPermissionResultListener permissionListener =
+        (requestCode, grantResult) -> {
+            if (requestCode != SHIZUKU_REQUEST_CODE || pendingPermissionCall == null) return;
+            PluginCall call = pendingPermissionCall;
+            pendingPermissionCall = null;
+            JSObject result = new JSObject();
+            result.put("granted", grantResult == PackageManager.PERMISSION_GRANTED);
+            result.put("installed", true);
+            result.put("running", true);
+            result.put("requested", true);
+            call.resolve(result);
+        };
+
+    @Override
+    public void load() {
+        super.load();
+        try {
+            Shizuku.addRequestPermissionResultListener(permissionListener);
+        } catch (Throwable ignored) {
+            // Older Shizuku clients may not expose the listener API.
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        try {
+            Shizuku.removeRequestPermissionResultListener(permissionListener);
+        } catch (Throwable ignored) {
+            // Nothing to clean up on older clients.
+        }
+        pendingPermissionCall = null;
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void check(PluginCall call) {
-        JSObject result = new JSObject();
-        result.put("root", isRooted());
-        boolean shizukuRunning = isShizukuRunning();
-        result.put("shizuku", shizukuRunning);
-        result.put("shizukuRunning", shizukuRunning);
-        result.put("shizukuPermission", shizukuPermissionState());
-        result.put("sdkInt", Build.VERSION.SDK_INT);
-        call.resolve(result);
+        new Thread(() -> {
+            try {
+                boolean root = isRooted();
+                boolean shizukuRunning = isShizukuRunning();
+                JSObject result = new JSObject();
+                result.put("root", root);
+                result.put("rootVerified", root);
+                result.put("shizukuInstalled", isShizukuInstalled());
+                result.put("shizuku", shizukuRunning);
+                result.put("shizukuRunning", shizukuRunning);
+                result.put("shizukuPermission", shizukuPermissionState());
+                result.put("sdkInt", Build.VERSION.SDK_INT);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Privilege check failed: " + e.getMessage(), e);
+            }
+        }, "DaHooker-privilege-check").start();
     }
 
     @PluginMethod
     public void exec(PluginCall call) {
         String command = call.getString("command", "");
         JSArray args = call.getArray("args", new JSArray());
+        int timeoutMs = boundedInt(call.getInt("timeoutMs", DEFAULT_TIMEOUT_MS), 1_000, MAX_TIMEOUT_MS);
+        int maxOutputBytes = boundedInt(
+            call.getInt("maxOutputBytes", DEFAULT_MAX_OUTPUT_BYTES),
+            16 * 1024,
+            MAX_OUTPUT_BYTES
+        );
 
-        if (command == null || command.isEmpty()) {
+        if (command == null || command.trim().isEmpty()) {
             call.reject("command is required");
+            return;
+        }
+        if (command.indexOf('\0') >= 0) {
+            call.reject("command must not contain NUL bytes");
             return;
         }
 
         final List<String> argList = new ArrayList<>();
         for (int i = 0; i < args.length(); i++) {
-            argList.add(args.getString(i));
+            String value = args.optString(i, "");
+            if (value.indexOf('\0') >= 0) {
+                call.reject("arguments must not contain NUL bytes");
+                return;
+            }
+            argList.add(value);
         }
 
         new Thread(() -> {
+            long started = System.nanoTime();
+            Process process = null;
             try {
-                Process process;
                 String shell;
-
                 if (isShizukuRunning() && shizukuPermissionGranted()) {
-                    process = Shizuku.newProcess(buildCommandArray(command, argList), null, null);
+                    process = startShizukuProcess(buildCommandArray(command, argList));
                     shell = "shizuku";
                 } else if (isRooted()) {
-                    String full = argList.isEmpty()
-                        ? command
-                        : command + " " + String.join(" ", argList);
-                    process = new ProcessBuilder("su", "-c", full).start();
+                    process = new ProcessBuilder("su", "-c", buildShellCommand(command, argList)).start();
                     shell = "root";
                 } else {
                     process = new ProcessBuilder(buildCommandArray(command, argList)).start();
                     shell = "normal";
                 }
+                process.getOutputStream().close();
 
-                String stdout = readStream(process.getInputStream());
-                String stderr = readStream(process.getErrorStream());
-                int exitCode = process.waitFor();
+                StreamReader stdout = new StreamReader(process.getInputStream(), maxOutputBytes);
+                StreamReader stderr = new StreamReader(process.getErrorStream(), maxOutputBytes);
+                Thread stdoutThread = new Thread(stdout, "DaHooker-stdout");
+                Thread stderrThread = new Thread(stderr, "DaHooker-stderr");
+                stdoutThread.start();
+                stderrThread.start();
 
+                boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+                if (!finished) {
+                    process.destroyForcibly();
+                    process.waitFor(2, TimeUnit.SECONDS);
+                }
+                stdoutThread.join(2_000);
+                stderrThread.join(2_000);
+
+                long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 JSObject result = new JSObject();
-                result.put("ok", exitCode == 0);
-                result.put("stdout", stdout);
-                result.put("stderr", stderr);
-                result.put("exitCode", exitCode);
+                result.put("ok", finished && process.exitValue() == 0);
+                result.put("stdout", stdout.getText());
+                result.put("stderr", stderr.getText());
+                result.put("exitCode", finished ? process.exitValue() : -1);
                 result.put("shell", shell);
+                result.put("timedOut", !finished);
+                result.put("truncated", stdout.truncated || stderr.truncated);
+                result.put("durationMs", durationMs);
                 call.resolve(result);
             } catch (Exception e) {
                 call.reject("Execution failed: " + e.getMessage(), e);
+            } finally {
+                if (process != null && process.isAlive()) {
+                    process.destroyForcibly();
+                }
             }
-        }).start();
+        }, "DaHooker-exec").start();
     }
 
     @PluginMethod
@@ -115,6 +193,7 @@ public class PrivilegesPlugin extends Plugin {
             JSObject result = new JSObject();
             result.put("granted", true);
             result.put("installed", true);
+            result.put("running", true);
             call.resolve(result);
             return;
         }
@@ -126,16 +205,18 @@ public class PrivilegesPlugin extends Plugin {
             call.resolve(result);
             return;
         }
+        if (pendingPermissionCall != null) {
+            pendingPermissionCall.reject("A Shizuku permission request is already pending");
+        }
+        pendingPermissionCall = call;
         try {
             Shizuku.requestPermission(SHIZUKU_REQUEST_CODE);
-            JSObject result = new JSObject();
-            result.put("granted", false);
-            result.put("installed", true);
-            result.put("running", true);
-            result.put("requested", true);
-            call.resolve(result);
         } catch (Throwable t) {
-            call.reject("Could not request Shizuku permission", t);
+            pendingPermissionCall = null;
+            call.reject(
+                "Could not request Shizuku permission",
+                t instanceof Exception ? (Exception) t : new Exception(t)
+            );
         }
     }
 
@@ -155,7 +236,25 @@ public class PrivilegesPlugin extends Plugin {
         }
     }
 
-    private String[] buildCommandArray(String command, List<String> args) {
+    private static Process startShizukuProcess(String[] command) throws Exception {
+        // Shizuku 13.1.5 keeps newProcess private. Use it reflectively rather
+        // than downgrading the API or silently falling back to an unprivileged
+        // shell when the user explicitly granted Shizuku access.
+        java.lang.reflect.Method method = Shizuku.class.getDeclaredMethod(
+            "newProcess",
+            String[].class,
+            String[].class,
+            String.class
+        );
+        method.setAccessible(true);
+        return (Process) method.invoke(null, command, null, null);
+    }
+
+    private static int boundedInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static String[] buildCommandArray(String command, List<String> args) {
         String[] array = new String[args.size() + 1];
         array[0] = command;
         for (int i = 0; i < args.size(); i++) {
@@ -164,18 +263,62 @@ public class PrivilegesPlugin extends Plugin {
         return array;
     }
 
-    private String readStream(InputStream stream) throws Exception {
-        StringBuilder builder = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                builder.append(line).append('\n');
+    private static String buildShellCommand(String command, List<String> args) {
+        StringBuilder full = new StringBuilder(shellQuote(command));
+        for (String arg : args) {
+            full.append(' ').append(shellQuote(arg));
+        }
+        return full.toString();
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    private static final class StreamReader implements Runnable {
+        private final InputStream stream;
+        private final int maxBytes;
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private boolean truncated;
+
+        StreamReader(InputStream stream, int maxBytes) {
+            this.stream = stream;
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public void run() {
+            byte[] chunk = new byte[8192];
+            try {
+                int read;
+                while ((read = stream.read(chunk)) != -1) {
+                    if (read <= 0) continue;
+                    int remaining = maxBytes - buffer.size();
+                    if (remaining > 0) {
+                        buffer.write(chunk, 0, Math.min(read, remaining));
+                    }
+                    if (read > remaining) {
+                        truncated = true;
+                    }
+                }
+            } catch (IOException ignored) {
+                // The process may close the stream forcibly on timeout.
+            } finally {
+                try {
+                    stream.close();
+                } catch (IOException ignored) {
+                    // Nothing else to do.
+                }
             }
         }
-        return builder.toString();
+
+        String getText() {
+            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     private boolean isRooted() {
+        if (cachedRoot != null) return cachedRoot;
         String[] paths = {
             "/system/bin/su",
             "/system/xbin/su",
@@ -184,25 +327,45 @@ public class PrivilegesPlugin extends Plugin {
             "/vendor/bin/su",
             "/su/bin/su",
         };
+        boolean candidate = false;
         for (String path : paths) {
-            if (new File(path).exists()) {
-                return true;
+            if (new java.io.File(path).exists()) {
+                candidate = true;
+                break;
             }
         }
+        if (!candidate) {
+            cachedRoot = false;
+            return false;
+        }
         try {
-            Process process = new ProcessBuilder("which", "su")
-                .redirectErrorStream(true)
-                .start();
-            return process.waitFor() == 0;
+            Process process = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+            process.getOutputStream().close();
+            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                cachedRoot = false;
+                return false;
+            }
+            java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            int read;
+            while ((read = process.getInputStream().read(chunk)) != -1) {
+                output.write(chunk, 0, read);
+            }
+            String text = new String(output.toByteArray(), StandardCharsets.UTF_8);
+            cachedRoot = process.exitValue() == 0 && text.contains("uid=0");
+            return cachedRoot;
         } catch (Exception e) {
+            cachedRoot = false;
             return false;
         }
     }
 
     private boolean isShizukuInstalled() {
         try {
-            getContext().getPackageManager().getPackageInfo(SHIZUKU_PACKAGE, 0);
-            return true;
+            PackageInfo info = getContext().getPackageManager().getPackageInfo(SHIZUKU_PACKAGE, 0);
+            return info != null;
         } catch (PackageManager.NameNotFoundException e) {
             return false;
         }

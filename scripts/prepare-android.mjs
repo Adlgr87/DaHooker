@@ -1,29 +1,84 @@
 #!/usr/bin/env node
 
 /**
- * Prepare the native Android project without requiring `npx cap sync`.
+ * Prepare the Capacitor Android project and plugin registry.
  *
- * - Copies the web build (`dist/`) into `android/app/src/main/assets/public`
- * - Writes `android/app/src/main/assets/capacitor.config.json`
- * - Writes `android/capacitor.settings.gradle` and
- *   `android/app/capacitor.build.gradle` with every Capacitor plugin
- *
- * `npx cap sync` produces the same result; this script exists so the APK can
- * be built in environments where the Capacitor CLI is unavailable.
+ * This is a dependency-free equivalent of `npx cap sync android` for the
+ * plugins used by DaHooker. It copies the web build, writes the native
+ * Capacitor config, discovers every @CapacitorPlugin class, and regenerates
+ * the Gradle includes/dependencies.
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { resolve } from 'path';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
+import { extname, join, resolve } from 'path';
 
 const root = resolve(import.meta.dirname, '..');
 const distDir = resolve(root, 'dist');
 const androidDir = resolve(root, 'android');
 const assetsDir = resolve(androidDir, 'app/src/main/assets');
-const publicDir = resolve(assetsDir, 'public');
+const publicDir = join(assetsDir, 'public');
+const nodeModulesDir = resolve(root, 'node_modules');
 
 if (!existsSync(distDir)) {
   console.error('dist/ not found. Run `npm run build` first.');
   process.exit(1);
+}
+
+const appId = 'com.jsxposedx.web';
+const appName = 'DaHooker';
+
+const pluginProjects = [
+  ['capacitor-app', '@capacitor/app/android', '@capacitor/app'],
+  ['capacitor-filesystem', '@capacitor/filesystem/android', '@capacitor/filesystem'],
+  ['capacitor-haptics', '@capacitor/haptics/android', '@capacitor/haptics'],
+  ['capacitor-keyboard', '@capacitor/keyboard/android', '@capacitor/keyboard'],
+  ['capacitor-share', '@capacitor/share/android', '@capacitor/share'],
+  ['capacitor-secure-storage-plugin', 'capacitor-secure-storage-plugin/android', 'capacitor-secure-storage-plugin'],
+  ['capacitor-privileges', 'capacitor-privileges/android', 'capacitor-privileges'],
+  ['capacitor-xposed', 'capacitor-xposed/android', 'capacitor-xposed'],
+];
+
+function walkSourceFiles(directory) {
+  if (!existsSync(directory)) return [];
+  const files = [];
+  for (const entry of readdirSync(directory)) {
+    const path = join(directory, entry);
+    const stat = statSync(path);
+    if (stat.isDirectory()) {
+      files.push(...walkSourceFiles(path));
+    } else if (['.java', '.kt'].includes(extname(path))) {
+      files.push(path);
+    }
+  }
+  return files;
+}
+
+function discoverPluginClasses(relativeAndroidDir, packageId) {
+  const sourceRoot = resolve(nodeModulesDir, relativeAndroidDir, 'src/main');
+  const classes = [];
+  for (const file of walkSourceFiles(sourceRoot)) {
+    const source = readFileSync(file, 'utf8');
+    const classMatch = source.match(/@CapacitorPlugin[\s\S]+?\bclass\s+(\w+)/);
+    if (!classMatch) continue;
+    const packageMatch = source.slice(0, classMatch.index).match(/^package\s+([\w.]+)\s*;?/m);
+    if (!packageMatch) {
+      throw new Error(`Could not determine package for ${file}`);
+    }
+    classes.push({
+      pkg: packageId,
+      classpath: `${packageMatch[1]}.${classMatch[1]}`,
+    });
+  }
+  return classes;
 }
 
 // 1. Web assets
@@ -32,70 +87,68 @@ mkdirSync(publicDir, { recursive: true });
 cpSync(distDir, publicDir, { recursive: true });
 console.log(`Copied ${distDir} -> ${publicDir}`);
 
-// 2. Capacitor config consumed by the native bridge
+// 2. Native Capacitor config and plugin registry
+const pluginClasses = pluginProjects.flatMap(([, androidDir, packageId]) =>
+  discoverPluginClasses(androidDir, packageId),
+);
+
+if (pluginClasses.length === 0) {
+  console.error('No Capacitor plugin classes were discovered. Run `npm ci` first.');
+  process.exit(1);
+}
+
 const capacitorConfig = {
-  appId: 'com.jsxposedx.web',
-  appName: 'JsxposedX Web',
+  appId,
+  appName,
   webDir: 'public',
   server: { androidScheme: 'https', iosScheme: 'https' },
-  plugins: { SystemBars: { insetsHandling: 'css' } },
-  packageClassList: [
-    'com.capacitorjs.plugins.app.AppPlugin',
-    'com.capacitorjs.plugins.filesystem.FilesystemPlugin',
-    'com.capacitorjs.plugins.haptics.HapticsPlugin',
-    'com.capacitorjs.plugins.keyboard.KeyboardPlugin',
-    'com.capacitorjs.plugins.share.SharePlugin',
-    'PrivilegesPlugin',
-    'XposedStatusPlugin',
-  ],
+  plugins: {
+    SystemBars: { insetsHandling: 'css' },
+    CapacitorHttp: { enabled: true },
+  },
+  packageClassList: pluginClasses.map((entry) => entry.classpath),
 };
+
 writeFileSync(
-  resolve(assetsDir, 'capacitor.config.json'),
+  join(assetsDir, 'capacitor.config.json'),
   `${JSON.stringify(capacitorConfig, null, 2)}\n`,
 );
-console.log('Wrote capacitor.config.json');
+writeFileSync(
+  join(assetsDir, 'capacitor.plugins.json'),
+  `${JSON.stringify(pluginClasses, null, 2)}\n`,
+);
+console.log(`Registered ${pluginClasses.length} Capacitor plugin classes.`);
 
-// 3. Plugin project includes (settings.gradle)
-const pluginProjects = [
-  ['capacitor-android', '@capacitor/android/android'],
-  ['capacitor-app', '@capacitor/app/android'],
-  ['capacitor-filesystem', '@capacitor/filesystem/android'],
-  ['capacitor-haptics', '@capacitor/haptics/android'],
-  ['capacitor-keyboard', '@capacitor/keyboard/android'],
-  ['capacitor-share', '@capacitor/share/android'],
-  ['capacitor-secure-storage-plugin', 'capacitor-secure-storage-plugin/android'],
-  ['capacitor-privileges', 'capacitor-privileges/android'],
-  ['capacitor-xposed', 'capacitor-xposed/android'],
-];
-
+// 3. Gradle project includes
 const settings = [
-  '// Generated by scripts/prepare-android.mjs (equivalent to `npx cap sync`).',
-  ...pluginProjects.map(
-    ([name, dir]) =>
-      `include ':${name}'\nproject(':${name}').projectDir = new File('../node_modules/${dir}')`,
-  ),
+  '// Generated by scripts/prepare-android.mjs. Do not edit by hand.',
+  "include ':capacitor-android'",
+  "project(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')",
   '',
+  ...pluginProjects.flatMap(([name, directory]) => [
+    `include ':${name}'`,
+    `project(':${name}').projectDir = new File('../node_modules/${directory}')`,
+    '',
+  ]),
 ].join('\n');
-writeFileSync(resolve(androidDir, 'capacitor.settings.gradle'), settings);
-console.log('Wrote capacitor.settings.gradle');
 
-// 4. Plugin dependencies (app/capacitor.build.gradle)
+writeFileSync(resolve(androidDir, 'capacitor.settings.gradle'), settings);
+
+// 4. App dependencies
 const dependencies = [
-  '// Generated by scripts/prepare-android.mjs (equivalent to `npx cap sync`).',
+  '// Generated by scripts/prepare-android.mjs. Do not edit by hand.',
   'dependencies {',
-  ...pluginProjects
-    .filter(([name]) => name !== 'capacitor-android')
-    .map(([name]) => `    implementation project(':${name}')`),
+  ...pluginProjects.map(([name]) => `    implementation project(':${name}')`),
   '}',
   '',
 ].join('\n');
-writeFileSync(resolve(androidDir, 'app/capacitor.build.gradle'), dependencies);
-console.log('Wrote app/capacitor.build.gradle');
 
-// Sanity check: the wrapper must exist
+writeFileSync(resolve(androidDir, 'app/capacitor.build.gradle'), dependencies);
+
+// 5. Wrapper sanity check
 if (!existsSync(resolve(androidDir, 'gradle/wrapper/gradle-wrapper.jar'))) {
   console.error('Gradle wrapper jar missing. Run `npx cap add android` once.');
   process.exit(1);
 }
 
-console.log('Android project ready. Build with: cd android && ./gradlew assembleDebug');
+console.log(`Android project ready (${appName}). Build with: cd android && ./gradlew assembleDebug`);

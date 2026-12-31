@@ -11,9 +11,6 @@ import './index.css';
 // Configure native system bars / keyboard before the first React paint.
 bootstrapNative();
 
-// FIXME: a custom font should be used. Eg:
-// import '@fontsource-variable/<font-name>';
-
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
     <App />
