@@ -30,11 +30,15 @@ export function usePrivileges() {
     }
   }, []);
 
-  const exec = useCallback(async (command: string, args?: string[]) => {
+  const exec = useCallback(async (
+    command: string,
+    args?: string[],
+    options?: { timeoutMs?: number; maxOutputBytes?: number },
+  ) => {
     setBusy(true);
     setError(null);
     try {
-      const output = await Privileges.exec({ command, args });
+      const output = await Privileges.exec({ command, args, ...options });
       setResult(output);
       return output;
     } catch (err) {

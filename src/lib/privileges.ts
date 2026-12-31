@@ -14,6 +14,10 @@ export type ShizukuPermission = 'granted' | 'denied' | 'unavailable';
 export interface PrivilegesCheck {
   /** True when a `su` binary is present on the device. */
   root: boolean;
+  /** True when `su -c id` confirmed uid=0. */
+  rootVerified?: boolean;
+  /** True when the Shizuku manager package is installed. */
+  shizukuInstalled?: boolean;
   /** True when the Shizuku binder is alive. */
   shizuku: boolean;
   /** Same as `shizuku`; kept for readability in the UI. */
@@ -30,11 +34,19 @@ export interface PrivilegesExecResult {
   stderr: string;
   exitCode: number;
   shell: PrivilegesShell;
+  timedOut?: boolean;
+  truncated?: boolean;
+  durationMs?: number;
 }
 
 export interface PrivilegesPlugin {
   check(): Promise<PrivilegesCheck>;
-  exec(options: { command: string; args?: string[] }): Promise<PrivilegesExecResult>;
+  exec(options: {
+    command: string;
+    args?: string[];
+    timeoutMs?: number;
+    maxOutputBytes?: number;
+  }): Promise<PrivilegesExecResult>;
   requestShizukuPermission(): Promise<{
     granted: boolean;
     installed?: boolean;

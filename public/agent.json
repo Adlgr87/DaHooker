@@ -1,8 +1,8 @@
 {
-  "name": "JsxposedX Web",
+  "name": "DaHooker",
   "type": "agent",
   "description": "Free web-based Nostr client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "endpoints": {
     "home": "/",
     "projects": "/projects",
@@ -14,16 +14,17 @@
   "capabilities": {
     "llm": {
       "byok": true,
-      "providers": ["openai", "anthropic", "custom"]
+      "providers": ["openai", "anthropic", "huggingface", "local", "custom"]
     },
     "skills": {
       "formats": ["text", "markdown", "yaml", "json"],
       "import": ["json", "url"]
     },
     "mcp": {
-      "modes": ["stdio", "http", "sse"],
-      "directions": ["app-as-client", "app-as-agent-endpoint"]
+      "modes": ["http"],
+      "directions": ["app-as-client"],
+      "note": "SSE and stdio configurations can be stored but are not executed by this build."
     }
   },
-  "note": "This file is a static snapshot. For the live manifest (including your saved skills, LLM and MCP servers), open Settings → MCP in the app and download agent.json."
+  "note": "This file is a static, secret-free snapshot. Settings → MCP can download a live redacted manifest with skill metadata and sanitized server URLs."
 }

@@ -5,6 +5,8 @@ node_modules
 .eslintcache
 *.tsbuildinfo
 .DS_Store
+.hermes/
+plugins/**/android/build/
 
 # Secrets
 .env

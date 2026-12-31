@@ -1,7 +1,7 @@
 import { useSearchParams } from 'react-router-dom';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import { useAgentState } from '@/components/AgentProvider';
+import { useAgentState } from '@/hooks/useAgentState';
 import { usePrivileges } from '@/hooks/usePrivileges';
 import { useToolchain } from '@/hooks/useToolchain';
 import { useXposed } from '@/hooks/useXposed';
@@ -9,6 +9,7 @@ import { runAgentChat, type ChatMessage } from '@/lib/agentTools';
 import { getTool, TOOLS } from '@/lib/toolchain';
 import { buildSoScript, parseSoOutput, type SoAnalysis } from '@/lib/soAnalysis';
 
+import { AppHeader } from '@/components/AppHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -17,7 +18,17 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Bot, FileJson, Terminal, Wrench, Zap } from 'lucide-react';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Bot, FileJson, Square, Terminal, Wrench, Zap } from 'lucide-react';
 
 const TABS = [
   { value: 'quick', label: 'Quick Functions' },
@@ -47,6 +58,20 @@ const quickFunctions: QuickFunction[] = [
 
 function QuickFunctions() {
   const xposed = useXposed();
+  const booleanFunctions = quickFunctions.filter(
+    (fn) => fn.key !== 'modifiedVersion' && fn.key !== 'hideApps',
+  );
+  const [version, setVersion] = useState<string | null>(null);
+  const [hiddenApps, setHiddenApps] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void xposed.refresh(), 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const versionValue = version ?? xposed.config.modifiedVersion ?? '';
+  const hiddenAppsValue = hiddenApps ?? (xposed.config.hideApps ?? []).join('\n');
 
   return (
     <div className="space-y-4">
@@ -63,7 +88,7 @@ function QuickFunctions() {
         </Badge>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {quickFunctions.map((fn) => {
+        {booleanFunctions.map((fn) => {
           const enabled = Boolean(xposed.config[fn.key as keyof typeof xposed.config]);
           const applied = xposed.state?.hooks?.includes(fn.key) ?? false;
           return (
@@ -89,6 +114,58 @@ function QuickFunctions() {
           );
         })}
       </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Card className="gap-3">
+          <CardHeader>
+            <CardTitle className="font-mono text-sm">modifiedVersion</CardTitle>
+            <CardDescription className="text-xs">
+              Version string reported to the hooked app. Leave empty to disable.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Input value={versionValue} onChange={(event) => setVersion(event.target.value)} placeholder="9.9.9" />
+            <Button
+              size="sm"
+              disabled={!xposed.isNative || xposed.busy}
+              onClick={async () => {
+                if (await xposed.updateConfig({ modifiedVersion: versionValue.trim() || undefined })) {
+                  setVersion(null);
+                }
+              }}
+            >
+              Save version
+            </Button>
+          </CardContent>
+        </Card>
+        <Card className="gap-3">
+          <CardHeader>
+            <CardTitle className="font-mono text-sm">hideApps</CardTitle>
+            <CardDescription className="text-xs">
+              One package name per line to hide from the hooked app.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Textarea
+              value={hiddenAppsValue}
+              onChange={(event) => setHiddenApps(event.target.value)}
+              placeholder={'com.example.app\ncom.another.app'}
+              className="min-h-20 font-mono text-xs"
+            />
+            <Button
+              size="sm"
+              disabled={!xposed.isNative || xposed.busy}
+              onClick={async () => {
+                const ok = await xposed.updateConfig({
+                  hideApps: hiddenAppsValue.split('\n').map((line) => line.trim()).filter(Boolean),
+                });
+                if (ok) setHiddenApps(null);
+              }}
+            >
+              Save packages
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
       <Alert>
         <AlertTitle>Apply hooks</AlertTitle>
         <AlertDescription>
@@ -111,6 +188,33 @@ function AiReverse() {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [approval, setApproval] = useState<{ name: string; args: Record<string, unknown> } | null>(null);
+  const approvalResolver = useRef<((approved: boolean) => void) | null>(null);
+  const abortController = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    approvalResolver.current?.(false);
+    approvalResolver.current = null;
+    abortController.current?.abort();
+  }, []);
+
+  const requestApproval = (request: { name: string; args: Record<string, unknown> }) =>
+    new Promise<boolean>((resolve) => {
+      approvalResolver.current?.(false);
+      approvalResolver.current = resolve;
+      setApproval(request);
+    });
+
+  const resolveApproval = (approved: boolean) => {
+    approvalResolver.current?.(approved);
+    approvalResolver.current = null;
+    setApproval(null);
+  };
+
+  const stop = () => {
+    resolveApproval(false);
+    abortController.current?.abort();
+  };
 
   const send = async () => {
     const text = input.trim();
@@ -121,6 +225,8 @@ function AiReverse() {
     setMessages(nextMessages);
     setInput('');
     setIsLoading(true);
+    const controller = new AbortController();
+    abortController.current = controller;
 
     try {
       if (!llm) {
@@ -129,44 +235,47 @@ function AiReverse() {
           {
             role: 'assistant',
             content:
-              'No LLM is configured yet. Open Settings → LLM and add your provider, API key and model — the app is fully BYOK, so your key stays in your browser.',
+              'No LLM is configured yet. Open Settings → LLM and add a provider, model and optional API key. Android keys stay in secure storage.',
           },
         ]);
         return;
       }
 
       const reply = await runAgentChat(llm, nextMessages, {
+        signal: controller.signal,
+        mcpServers: state.mcpServers,
+        requestApproval,
         execPrivileged: async (command) => {
           const result = await privileges.exec('sh', ['-c', command]);
           if (!result) return 'Command could not run on this device.';
-          return `shell: ${result.shell}\nexit: ${result.exitCode}\n\n${result.stdout}${result.stderr}`;
+          return `shell: ${result.shell}\nexit: ${result.exitCode}\ntimedOut: ${result.timedOut ?? false}\ntruncated: ${result.truncated ?? false}\n\n${result.stdout}${result.stderr}`;
         },
         runTermux: async (command) => {
-          const ok = await xposed.runInTermux(command);
-          return ok
-            ? `Queued in Termux: ${command}`
-            : 'Termux unavailable. Install Termux + Termux:Tasker from F-Droid.';
+          const result = await xposed.runInTermux(command);
+          if (!result) return 'Could not reach Termux.';
+          if (result.queued) return `Queued in Termux: ${command}`;
+          const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+          return `exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`;
         },
         checkToolchain: async () => {
-          await toolchain.verifyAll();
-          const lines = TOOLS.map(
-            (tool) => `${tool.name}: ${toolchain.statuses[tool.id] ?? 'unknown'}`,
-          );
-          return lines.join('\n');
+          const statuses = await toolchain.verifyAll();
+          return TOOLS.map(
+            (tool) => `${tool.name}: ${statuses[tool.id] ?? 'unknown'}`,
+          ).join('\n');
         },
         installTool: async (id) => {
           const tool = getTool(id);
           if (!tool) return `Unknown tool: ${id}`;
-          await toolchain.install(tool);
-          return toolchain.output[tool.id] ?? 'Install command executed.';
+          return toolchain.install(tool);
         },
         xposedStatus: async () => {
-          await xposed.refresh();
-          const frameworks = xposed.frameworks
+          const current = await xposed.refresh();
+          if (!current) return 'Could not read Xposed/device state.';
+          const frameworks = current.frameworks
             .map((fw) => `${fw.label} (${fw.package} ${fw.versionName})`)
             .join(', ') || 'none detected';
-          const loaded = xposed.state?.loaded ? 'loaded' : 'not loaded in this process';
-          const hooks = xposed.state?.hooks?.join(', ') || 'none';
+          const loaded = current.state?.loaded ? 'loaded' : 'not loaded in this process';
+          const hooks = current.state?.hooks?.join(', ') || 'none';
           return `Frameworks: ${frameworks}\nModule: ${loaded}\nHooks: ${hooks}`;
         },
         toggleHook: async (hook) => {
@@ -210,12 +319,13 @@ function AiReverse() {
             parsed.strings,
           ].join('\n');
         },
-      });
+      }, { skills: state.skills, signal: controller.signal });
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
+      setError(err instanceof DOMException && err.name === 'AbortError' ? 'Stopped.' : err instanceof Error ? err.message : 'Request failed');
     } finally {
       setIsLoading(false);
+      abortController.current = null;
     }
   };
 
@@ -278,9 +388,15 @@ function AiReverse() {
             placeholder="Analiza este paquete, verifica la toolchain, arranca frida-server…"
             className="min-h-10 flex-1"
           />
-          <Button onClick={() => void send()} disabled={isLoading || !input.trim()}>
-            Send
-          </Button>
+          {isLoading ? (
+            <Button variant="outline" onClick={stop}>
+              <Square className="size-4" /> Stop
+            </Button>
+          ) : (
+            <Button onClick={() => void send()} disabled={!input.trim()}>
+              Send
+            </Button>
+          )}
         </div>
       </Card>
       {error && (
@@ -289,6 +405,27 @@ function AiReverse() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
+      <AlertDialog open={approval !== null} onOpenChange={(open) => !open && resolveApproval(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Allow this agent action?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The model requested a privileged or state-changing tool. Review the exact
+              arguments before allowing it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2">
+            <Badge variant="outline">{approval?.name}</Badge>
+            <pre className="max-h-56 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
+              {approval ? JSON.stringify(approval.args, null, 2) : ''}
+            </pre>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => resolveApproval(false)}>Deny</AlertDialogCancel>
+            <AlertDialogAction onClick={() => resolveApproval(true)}>Allow once</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -580,7 +717,9 @@ export function Project() {
   const tab = searchParams.get('tab') ?? 'quick';
 
   return (
-    <div className="container py-8">
+    <div className="min-h-screen bg-background">
+      <AppHeader />
+      <main className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Project</h1>
         <p className="text-sm text-muted-foreground">
@@ -620,6 +759,7 @@ export function Project() {
           <Repository />
         </TabsContent>
       </Tabs>
+      </main>
     </div>
   );
 }

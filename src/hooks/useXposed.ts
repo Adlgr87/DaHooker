@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 
 import {
@@ -26,6 +26,7 @@ export function useXposed() {
   const [config, setConfigState] = useState<XposedConfig>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const configRef = useRef<XposedConfig>({});
 
   const refresh = useCallback(async () => {
     if (!isNative) return null;
@@ -38,8 +39,9 @@ export function useXposed() {
       setFrameworks(detected.frameworks);
       setState(moduleState);
       setConfigState(savedConfig.config ?? {});
+      configRef.current = savedConfig.config ?? {};
       setError(null);
-      return detected;
+      return { frameworks: detected.frameworks, state: moduleState, config: savedConfig.config ?? {} };
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read device state');
       return null;
@@ -51,6 +53,7 @@ export function useXposed() {
       setBusy(true);
       try {
         await XposedStatus.setConfig({ config: next });
+        configRef.current = next;
         setConfigState(next);
         return true;
       } catch (err) {
@@ -65,10 +68,16 @@ export function useXposed() {
 
   const toggle = useCallback(
     async (key: keyof XposedConfig) => {
-      const next: XposedConfig = { ...config, [key]: !config[key] };
+      const current = configRef.current;
+      const next: XposedConfig = { ...current, [key]: !current[key] };
       return saveConfig(next);
     },
-    [config, saveConfig],
+    [saveConfig],
+  );
+
+  const updateConfig = useCallback(
+    async (partial: Partial<XposedConfig>) => saveConfig({ ...configRef.current, ...partial }),
+    [saveConfig],
   );
 
   const isInstalled = useCallback(
@@ -91,13 +100,15 @@ export function useXposed() {
     }
   }, []);
 
-  const runInTermux = useCallback(async (command: string) => {
+  const runInTermux = useCallback(async (
+    command: string,
+    options: { waitForResult?: boolean; timeoutMs?: number } = {},
+  ) => {
     try {
-      await XposedStatus.runInTermux({ command });
-      return true;
+      return await XposedStatus.runInTermux({ command, ...options });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Termux execution failed');
-      return false;
+      return null;
     }
   }, []);
 
@@ -111,6 +122,7 @@ export function useXposed() {
     refresh,
     saveConfig,
     toggle,
+    updateConfig,
     isInstalled,
     openApp,
     runInTermux,

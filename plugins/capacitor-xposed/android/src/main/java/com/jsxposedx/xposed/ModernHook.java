@@ -1,8 +1,6 @@
 package com.jsxposedx.xposed;
 
 import android.app.Activity;
-import android.app.ActivityThread;
-import android.app.Application;
 import android.app.Dialog;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -10,22 +8,24 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import androidx.annotation.NonNull;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -42,6 +42,8 @@ public class ModernHook extends XposedModule {
 
     private static final String TAG = "JsxposedXWeb102";
     private static final String PACKAGE = "com.jsxposedx.web";
+    private File appFilesDir;
+    private final Map<Activity, View> overlays = new WeakHashMap<>();
 
     private static class Config {
         boolean hideRoot;
@@ -56,9 +58,10 @@ public class ModernHook extends XposedModule {
     }
 
     @Override
-    public void onPackageLoaded(@NonNull PackageLoadedParam param) {
+    public void onPackageLoaded(PackageLoadedParam param) {
         if (!PACKAGE.equals(param.getPackageName())) return;
         if (!param.isFirstPackage()) return;
+        appFilesDir = new File(param.getApplicationInfo().dataDir, "files");
 
         Config config = readConfig();
         List<String> applied = new ArrayList<>();
@@ -112,7 +115,7 @@ public class ModernHook extends XposedModule {
         hook(cl.loadClass("java.io.File").getDeclaredMethod("exists"))
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept(chain -> {
-                Object self = chain.getThis();
+                Object self = chain.getThisObject();
                 if (!(self instanceof File)) return chain.proceed();
                 String path = ((File) self).getAbsolutePath();
                 if (path == null) return chain.proceed();
@@ -138,7 +141,7 @@ public class ModernHook extends XposedModule {
                 int flags = (int) chain.getArg(0);
                 int mask = (int) chain.getArg(1);
                 if ((mask & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-                    chain.setArg(0, flags & ~WindowManager.LayoutParams.FLAG_SECURE);
+                    chain.getArgs().set(0, flags & ~WindowManager.LayoutParams.FLAG_SECURE);
                 }
                 return chain.proceed();
             });
@@ -192,12 +195,33 @@ public class ModernHook extends XposedModule {
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept(chain -> {
                 Object result = chain.proceed();
-                Object self = chain.getThis();
+                Object self = chain.getThisObject();
                 if (self instanceof Activity) {
                     showTip((Activity) self);
                 }
                 return result;
             });
+
+        hook(cl.loadClass("android.app.Activity").getDeclaredMethod("onDestroy"))
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(chain -> {
+                Object self = chain.getThisObject();
+                if (self instanceof Activity) {
+                    removeOverlay((Activity) self);
+                }
+                return chain.proceed();
+            });
+    }
+
+    private void removeOverlay(Activity activity) {
+        View view = overlays.remove(activity);
+        if (view == null) return;
+        try {
+            WindowManager wm = (WindowManager) activity.getSystemService(android.content.Context.WINDOW_SERVICE);
+            if (wm != null) wm.removeView(view);
+        } catch (Throwable ignored) {
+            // The window may already be detached by the framework.
+        }
     }
 
     private void hookRemoveDialogs(ClassLoader cl) throws Exception {
@@ -210,7 +234,7 @@ public class ModernHook extends XposedModule {
         hook(cl.loadClass("java.net.URL").getDeclaredMethod("openConnection"))
             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept(chain -> {
-                Object self = chain.getThis();
+                Object self = chain.getThisObject();
                 if (!(self instanceof URL)) return chain.proceed();
                 String host = ((URL) self).getHost();
                 if (host == null) return chain.proceed();
@@ -231,6 +255,7 @@ public class ModernHook extends XposedModule {
                 WindowManager wm =
                     (WindowManager) activity.getSystemService(android.content.Context.WINDOW_SERVICE);
                 if (wm != null) {
+                    removeOverlay(activity);
                     TextView view = new TextView(activity);
                     view.setText(text);
                     view.setTextColor(0xFFFFFFFF);
@@ -247,6 +272,7 @@ public class ModernHook extends XposedModule {
                     params.width = WindowManager.LayoutParams.WRAP_CONTENT;
                     params.height = WindowManager.LayoutParams.WRAP_CONTENT;
                     wm.addView(view, params);
+                    overlays.put(activity, view);
                     return;
                 }
             }
@@ -268,8 +294,9 @@ public class ModernHook extends XposedModule {
     // ── config / state persistence ────────────────────────────────────────────
 
     private File filesDir() {
-        Application app = (Application) ActivityThread.currentApplication();
-        return app.getFilesDir();
+        return appFilesDir != null
+            ? appFilesDir
+            : new File("/data/data/" + PACKAGE + "/files");
     }
 
     private Config readConfig() {
@@ -309,13 +336,19 @@ public class ModernHook extends XposedModule {
     private void writeState(List<String> applied) {
         try {
             JSONObject json = new JSONObject();
-            json.put("module", "JsxposedX Web (API 102)");
+            json.put("module", "DaHooker (API 102)");
             json.put("package", PACKAGE);
             json.put("hooks", new JSONArray(applied));
+            json.put("pid", android.os.Process.myPid());
             json.put("time", System.currentTimeMillis());
             File file = new File(filesDir(), "xposed_state.json");
-            try (FileWriter writer = new FileWriter(file, false)) {
-                writer.write(json.toString());
+            File temporary = new File(filesDir(), "xposed_state.json.tmp");
+            try (FileOutputStream stream = new FileOutputStream(temporary, false)) {
+                stream.write(json.toString().getBytes(StandardCharsets.UTF_8));
+                stream.getFD().sync();
+            }
+            if (!temporary.renameTo(file)) {
+                throw new IOException("Could not atomically replace " + file);
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "writeState failed: " + t.getMessage(), t);

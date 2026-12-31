@@ -3,9 +3,9 @@
  *
  * - Skills: agent skills stored as text in the most common formats
  *   (plain text, markdown, YAML, JSON) or imported from JSON/URL.
- * - MCP: bidirectional Model Context Protocol configuration. The app can
- *   connect to your MCP servers (stdio/http/sse) and also exposes a manifest
- *   (URL + JSON) so a remote agent can connect to the app.
+ * - MCP: Model Context Protocol client configuration. This build executes
+ *   Streamable HTTP servers; stdio/SSE definitions can be stored for export.
+ *   The public manifest is redacted and does not expose an MCP server.
  * - LLM: bring-your-own-key (BYOK) configuration for any provider.
  */
 
@@ -33,7 +33,7 @@ export interface MCPServer {
   headers?: Record<string, string>;
 }
 
-export type LLMProvider = 'openai' | 'anthropic' | 'custom';
+export type LLMProvider = 'openai' | 'anthropic' | 'huggingface' | 'local' | 'custom';
 
 export interface LLMConfig {
   provider: LLMProvider;
@@ -187,14 +187,28 @@ export function skillToMarkdown(skill: AgentSkill): string {
   return `${frontmatter}${skill.content}\n`;
 }
 
-/** Build the agent manifest JSON the app exposes for remote agent connections. */
+/** Build a public, secret-free agent manifest. */
+function publicServerUrl(value?: string): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function buildAgentManifest(state: AgentState): Record<string, unknown> {
   return {
-    name: 'JsxposedX Web',
+    name: 'DaHooker',
     type: 'agent',
     description:
       'Free web-based Nostr client for Xposed/LSPosed, Frida and AI Reverse workflows. Bring your own LLM, add agent skills, and connect via MCP.',
-    version: '1.0.0',
+    version: '1.1.0',
     url: typeof window !== 'undefined' ? window.location.origin : '',
     endpoints: {
       home: '/',
@@ -207,7 +221,7 @@ export function buildAgentManifest(state: AgentState): Record<string, unknown> {
     capabilities: {
       llm: {
         byok: true,
-        providers: ['openai', 'anthropic', 'custom'],
+        providers: ['openai', 'anthropic', 'huggingface', 'local', 'custom'],
         configured: state.llm !== null,
         model: state.llm?.model ?? null,
       },
@@ -223,19 +237,15 @@ export function buildAgentManifest(state: AgentState): Record<string, unknown> {
         })),
       },
       mcp: {
-        modes: ['stdio', 'http', 'sse'],
+        modes: ['http'],
         count: state.mcpServers.length,
         servers: state.mcpServers.map((server) => ({
           name: server.name,
           type: server.type,
-          command: server.command ?? null,
-          args: server.args ?? null,
-          url: server.url ?? null,
+          url: publicServerUrl(server.url),
         })),
       },
     },
-    skills: state.skills,
-    mcpServers: state.mcpServers,
   };
 }
 

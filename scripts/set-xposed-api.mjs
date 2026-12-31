@@ -10,7 +10,7 @@
  * at a time so the framework never loads both entry points.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
 
 const mode = process.argv[2];
@@ -55,6 +55,7 @@ function disableModern() {
 }
 
 function enableModern() {
+  mkdirSync(metaDir, { recursive: true });
   const files = {
     'java_init.list': modernEntry,
     'module.prop': moduleProp,

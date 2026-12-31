@@ -1,8 +1,9 @@
 import { useSeoMeta } from '@unhead/react';
 import { Link } from 'react-router-dom';
+import { AppHeader } from '@/components/AppHeader';
 import { useEffect, useState, type ReactNode } from 'react';
 
-import { useAgentState } from '@/components/AgentProvider';
+import { useAgentState } from '@/hooks/useAgentState';
 import { usePrivileges } from '@/hooks/usePrivileges';
 import { useToolchain } from '@/hooks/useToolchain';
 import { useXposed } from '@/hooks/useXposed';
@@ -93,7 +94,7 @@ function PrivilegeCard({
 
 const Index = () => {
   useSeoMeta({
-    title: 'JsxposedX Web — Free Xposed, Frida and AI Reverse toolkit',
+    title: 'DaHooker — Android Xposed, Frida and AI Reverse toolkit',
     description:
       'A free, open-source web client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
   });
@@ -124,36 +125,7 @@ const Index = () => {
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Top navigation */}
-      <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
-        <div className="container flex h-14 items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2 font-semibold">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <Plug className="size-4" />
-            </span>
-            <span>
-              JsxposedX <span className="text-muted-foreground">Web</span>
-            </span>
-          </Link>
-          <nav className="flex items-center gap-1 text-sm">
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/">Home</Link>
-            </Button>
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/projects">Project</Link>
-            </Button>
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/settings">Settings</Link>
-            </Button>
-            <Button asChild size="sm" className="ml-2">
-              <Link to="/settings?tab=llm">
-                <Sparkles className="size-4" />
-                AI
-              </Link>
-            </Button>
-          </nav>
-        </div>
-      </header>
+      <AppHeader />
 
       {/* Hero */}
       <section className="relative overflow-hidden border-b">
@@ -164,7 +136,7 @@ const Index = () => {
               Free &amp; open source · root + Shizuku
             </Badge>
             <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
-              JsxposedX <span className="text-primary">Web</span>
+              DaHooker
             </h1>
             <p className="mt-4 text-lg text-muted-foreground">
               A free, permissionless toolkit for Xposed/LSPosed, Frida and AI-assisted
@@ -174,6 +146,12 @@ const Index = () => {
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Button asChild size="lg">
                 <Link to="/projects">Open projects</Link>
+              </Button>
+              <Button asChild size="lg" variant="outline">
+                <Link to="/setup">
+                  <Shield className="size-4" />
+                  Check device setup
+                </Link>
               </Button>
               <Button asChild size="lg" variant="outline">
                 <Link to="/settings?tab=skills">
@@ -444,7 +422,7 @@ const Index = () => {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => void xposed.runInTermux('echo connected-from-jsxposedx')}
+                  onClick={() => void xposed.runInTermux('echo connected-from-dahooker')}
                 >
                   Probar
                 </Button>
@@ -473,13 +451,13 @@ const Index = () => {
             return (
               <div
                 key={tool.id}
-                className="flex items-center justify-between gap-2 rounded-lg border p-3"
+                className="flex min-w-0 items-center justify-between gap-2 rounded-lg border p-3"
               >
-                <div>
-                  <div className="text-sm font-medium">{tool.name}</div>
+                <div className="min-w-0">
+                  <div className="break-words text-sm font-medium">{tool.name}</div>
                   <div className="text-xs text-muted-foreground">{tool.target}</div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   <Badge
                     variant={
                       status === 'installed'
@@ -544,8 +522,9 @@ const Index = () => {
               <Sparkles className="size-4 text-primary" /> Your LLM, your rules
             </div>
             <p className="text-sm text-muted-foreground">
-              Connect OpenAI-compatible, Anthropic or any custom endpoint with your
-              own API key. Nothing is sent anywhere except the provider you choose.
+              Connect OpenAI-compatible, Anthropic, Hugging Face Inference or a local
+              GGUF model through llama.cpp. Nothing leaves the device except requests
+              to the provider you choose.
             </p>
           </div>
           <div>
@@ -559,11 +538,11 @@ const Index = () => {
           </div>
           <div>
             <div className="mb-2 flex items-center gap-2 font-medium">
-              <Plug className="size-4 text-primary" /> MCP, two ways
+              <Plug className="size-4 text-primary" /> MCP HTTP client
             </div>
             <p className="text-sm text-muted-foreground">
-              Connect the app to your MCP servers (stdio, HTTP or SSE), and expose the
-              app itself to remote agents with a URL and a JSON manifest.
+              Connect Streamable HTTP MCP servers and approve their tools before execution.
+              SSE/stdio configs are stored for export; the downloaded manifest is redacted.
             </p>
           </div>
         </div>
@@ -571,7 +550,7 @@ const Index = () => {
 
       <footer className="border-t">
         <div className="container flex flex-col items-center justify-between gap-3 py-6 text-sm text-muted-foreground sm:flex-row">
-          <span>JsxposedX Web — free and open source.</span>
+          <span>DaHooker — free and open source.</span>
           <span className="flex items-center gap-2">
             <Link to="/settings" className="inline-flex items-center gap-1 hover:text-foreground">
               <Settings className="size-3.5" /> Settings

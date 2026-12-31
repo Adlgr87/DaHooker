@@ -1,7 +1,6 @@
 package com.jsxposedx.xposed;
 
 import android.app.Activity;
-import android.app.ActivityThread;
 import android.app.Application;
 import android.app.Dialog;
 import android.content.Context;
@@ -10,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -18,12 +18,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -50,6 +53,7 @@ public class MainHook implements IXposedHookLoadPackage {
     private static final String PACKAGE = "com.jsxposedx.web";
     private static final String CONFIG_FILE = "xposed_config.json";
     private static final String STATE_FILE = "xposed_state.json";
+    private final Map<Activity, View> overlays = new WeakHashMap<>();
 
     private static class Config {
         boolean hideRoot;
@@ -303,8 +307,32 @@ public class MainHook implements IXposedHookLoadPackage {
                     }
                 }
             );
+            XposedHelpers.findAndHookMethod(
+                "android.app.Activity",
+                lpparam.classLoader,
+                "onDestroy",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof Activity) {
+                            removeOverlay((Activity) param.thisObject);
+                        }
+                    }
+                }
+            );
         } catch (Throwable t) {
             XposedBridge.log(TAG + " injectTip failed: " + t.getMessage());
+        }
+    }
+
+    private void removeOverlay(Activity activity) {
+        View view = overlays.remove(activity);
+        if (view == null) return;
+        try {
+            WindowManager wm = (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) wm.removeView(view);
+        } catch (Throwable ignored) {
+            // The window may already be detached by the framework.
         }
     }
 
@@ -316,6 +344,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 WindowManager wm =
                     (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
                 if (wm != null) {
+                    removeOverlay(activity);
                     TextView view = new TextView(activity);
                     view.setText(text);
                     view.setTextColor(0xFFFFFFFF);
@@ -332,6 +361,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     params.width = WindowManager.LayoutParams.WRAP_CONTENT;
                     params.height = WindowManager.LayoutParams.WRAP_CONTENT;
                     wm.addView(view, params);
+                    overlays.put(activity, view);
                     return;
                 }
             }
@@ -404,8 +434,10 @@ public class MainHook implements IXposedHookLoadPackage {
     // ── config / state persistence ────────────────────────────────────────────
 
     private File filesDir() {
-        Application app = (Application) ActivityThread.currentApplication();
-        return app.getFilesDir();
+        // This module currently scopes itself to com.jsxposedx.web, so the
+        // internal files directory is stable and does not require hidden
+        // android.app.ActivityThread APIs at compile time.
+        return new File("/data/data/" + PACKAGE + "/files");
     }
 
     private Config readConfig() {
@@ -445,13 +477,19 @@ public class MainHook implements IXposedHookLoadPackage {
     private void writeState(List<String> applied) {
         try {
             JSONObject json = new JSONObject();
-            json.put("module", "JsxposedX Web");
+            json.put("module", "DaHooker");
             json.put("package", PACKAGE);
             json.put("hooks", new JSONArray(applied));
+            json.put("pid", android.os.Process.myPid());
             json.put("time", System.currentTimeMillis());
             File file = new File(filesDir(), STATE_FILE);
-            try (FileWriter writer = new FileWriter(file, false)) {
-                writer.write(json.toString());
+            File temporary = new File(filesDir(), STATE_FILE + ".tmp");
+            try (FileOutputStream stream = new FileOutputStream(temporary, false)) {
+                stream.write(json.toString().getBytes(StandardCharsets.UTF_8));
+                stream.getFD().sync();
+            }
+            if (!temporary.renameTo(file)) {
+                throw new IOException("Could not atomically replace " + file);
             }
         } catch (Throwable t) {
             XposedBridge.log(TAG + " writeState failed: " + t.getMessage());

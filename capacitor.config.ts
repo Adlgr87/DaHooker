@@ -5,7 +5,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.jsxposedx.web',
-  appName: 'JsxposedX Web',
+  appName: 'DaHooker',
   webDir: 'dist',
   server: {
     androidScheme: 'https',
@@ -23,6 +23,9 @@ const config: CapacitorConfig = {
   plugins: {
     SystemBars: {
       insetsHandling: 'css',
+    },
+    CapacitorHttp: {
+      enabled: true,
     },
   },
 };

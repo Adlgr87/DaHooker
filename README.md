@@ -1,0 +1,163 @@
+# DaHooker
+
+DaHooker is an Android-first reverse-engineering and pentest toolkit with a web UI. It combines root and Shizuku execution, Xposed/LSPosed hooks, Frida, native ELF inspection, a device toolchain, and an AI agent that can use those capabilities with explicit approval.
+
+> Use DaHooker only on devices and applications you own or have explicit permission to test. Privileged agent tools require confirmation before execution.
+
+## Current capabilities
+
+- **Root + Shizuku**
+  - Root verification with `su -c id`.
+  - Shizuku permission flow and privileged process execution.
+  - Normal-shell fallback when neither root nor Shizuku is available.
+  - Concurrent stdout/stderr capture, timeouts, output limits, and shell-quoted arguments.
+- **Xposed / LSPosed / Vector**
+  - Legacy Xposed API 82 entry point and libxposed API 102 variant.
+  - Quick Functions for root hiding, package hiding, screenshot detection, version spoofing, dialogs, overlays, and tracking controls.
+  - Live module state with PID validation and atomic persistence.
+- **Frida + device toolchain**
+  - Frida server control and status checks.
+  - Termux tools: `frida-tools`, `adb`, `apktool`, `jadx`, `aapt2`, `zipalign`, `apksigner`, `git`, `python`, `binutils`, `rizin`, and `llama-cpp`.
+  - Real Termux command results through `PendingIntent`, including stdout, stderr, exit code, truncation flags, and timeout handling.
+- **SO analysis**
+  - ELF metadata, exports, imports, JNI symbols, and strings through a structured viewer.
+- **AI agent**
+  - OpenAI-compatible APIs, Anthropic, Hugging Face Inference, custom endpoints, and local llama.cpp.
+  - API keys stored in Keystore-backed secure storage on Android.
+  - Saved agent skills, bounded context/tool output, cancellation, and approval dialogs for privileged or state-changing tools.
+  - Local GGUF download from Hugging Face and `llama-server` startup on `127.0.0.1:8080`.
+- **MCP**
+  - Streamable HTTP MCP client with initialization, session headers, tool discovery, tool calls, and approval.
+  - SSE/stdio definitions can be stored/exported but are not executed by this build.
+  - Public agent manifests are redacted: no API keys, MCP headers, URL credentials, command arguments, or skill contents.
+- **Setup and UX**
+  - Device readiness screen for root, Shizuku, Termux, Xposed, AI, and toolchain state.
+  - Responsive navigation and layouts for mobile and desktop.
+  - Web build degrades gracefully and clearly marks native-only controls as unavailable.
+
+## Architecture
+
+| Layer | Technology |
+|---|---|
+| UI | React 19, TypeScript, Vite, Tailwind CSS 4, shadcn/ui |
+| Native shell | Capacitor 9 |
+| Android plugins | Java: `capacitor-privileges`, `capacitor-xposed` |
+| Xposed | Legacy API 82 and libxposed API 102 |
+| AI transport | Native `CapacitorHttp` on Android, Fetch on web |
+| Secrets | Android Keystore via `capacitor-secure-storage-plugin` |
+| Tests | Vitest, Testing Library, TypeScript, ESLint |
+
+Important paths:
+
+- `src/pages/Index.tsx` — dashboard and device overview.
+- `src/pages/Setup.tsx` — readiness checks.
+- `src/pages/Project.tsx` — Quick Functions, AI Reverse, Xposed, Frida, SO analysis, and repository tabs.
+- `src/pages/Settings.tsx` — LLM, local model, skills, and MCP configuration.
+- `src/lib/agentTools.ts` — agent loop, approvals, tool execution, and provider semantics.
+- `src/lib/mcp.ts` — Streamable HTTP MCP client.
+- `src/lib/localModel.ts` — GGUF download and llama.cpp command generation.
+- `plugins/capacitor-privileges/` — root/Shizuku process bridge.
+- `plugins/capacitor-xposed/` — Xposed hooks, Termux bridge, and module state.
+- `scripts/prepare-android.mjs` — deterministic Capacitor Android preparation.
+
+## Requirements
+
+- Android 8.0+ (min SDK 26).
+- Node.js 24+ and npm for development.
+- JDK 21 for Android builds.
+- Android SDK 37 and build-tools 37.
+- Termux from F-Droid for Termux tools and local GGUF inference.
+- A rooted device or Shizuku for privileged features.
+- LSPosed/Vector for Xposed module features.
+
+## Build the APK
+
+```bash
+npm ci
+npm test
+export JAVA_HOME=/path/to/jdk-21
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+npm run android:apk
+```
+
+Debug APK:
+
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug APK is signed with the local debug key. For a production release, create `android/key.properties` and `android/release.jks` as described in `android/app/build.gradle`, then run:
+
+```bash
+npm run android:release
+```
+
+Never commit `key.properties`, `release.jks`, `.env`, API keys, or model files.
+
+## Xposed variants
+
+Legacy API 82 is the default:
+
+```bash
+npm run xposed:legacy
+npm run android:release
+```
+
+For LSPosed 2.x / Vector libxposed API 102:
+
+```bash
+npm run xposed:api102
+npm run android:release
+```
+
+Switch back with `npm run xposed:legacy`. Only one entry point is packaged at a time.
+
+## Local model setup
+
+1. Install Termux and Termux:Tasker from F-Droid.
+2. Enable `allow-external-apps=true` in `~/.termux/termux.properties`.
+3. Grant DaHooker the **Run commands in Termux environment** permission.
+4. Open **Settings → LLM → Local GGUF model**.
+5. Install `llama.cpp`, download a GGUF, and start the local server.
+6. Save the local LLM configuration when the health check passes.
+
+The default model is Qwen2.5 1.5B Instruct Q4_K_M (about 986 MB). The server binds only to loopback and uses a 4096-token context. Large models may exceed device RAM or be killed by Android background policies.
+
+## MCP setup
+
+1. Open **Settings → MCP**.
+2. Add a Streamable HTTP endpoint and optional headers.
+3. Use **Test** to initialize the server and list tools.
+4. Discovered tools are added to the AI agent and require approval before execution.
+
+The manifest in `public/agent.json` is a static, secret-free discovery document. Settings can also download a live redacted manifest.
+
+## Development
+
+```bash
+npm run dev
+npm test
+npm run android:prepare
+npm run android:apk
+```
+
+`npm test` runs TypeScript, ESLint, Vitest, and the production web build.
+
+## Verification status
+
+The project has automated tests for MCP HTTP behavior, Anthropic tool blocks, manifest redaction, and local-model command safety. Android packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing.
+
+Runtime behavior for root, Shizuku, Xposed, Termux, Frida, and local inference must still be validated on a physical Android device. No device was attached during the latest automated verification.
+
+## Limitations
+
+- MCP SSE/stdio transports are configuration-only in this build.
+- Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
+- The community repository tab is a placeholder for external registries.
+- Local inference performance depends on device RAM, CPU/GPU backend, model size, and Android power management.
+- Android backup is disabled to protect credentials and private agent state.
+
+## License
+
+No project-wide license file is currently present. Add one before redistributing binaries or third-party integrations. External tools keep their own licenses; GPL components such as MobSF or objection should remain external processes unless the distribution model is compatible.
