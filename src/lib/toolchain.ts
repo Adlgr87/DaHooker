@@ -44,7 +44,7 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Frida client CLI (frida-ps, frida, frida-trace) inside Termux.',
     target: 'termux',
     check: 'ls /data/data/com.termux/files/usr/bin/frida-ps 2>/dev/null',
-    install: 'pkg install -y python && pip install frida-tools',
+    install: 'pkg install -y python && pip install frida-tools frida==17.1.2',
     termuxPackage: 'frida-tools',
     termuxBinary: 'frida-ps',
   },

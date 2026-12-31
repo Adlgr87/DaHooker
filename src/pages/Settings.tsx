@@ -23,6 +23,7 @@ import {
   downloadJson,
   parseMcpJson,
   parseSkillJson,
+  redactManifestText,
   SKILL_FORMATS,
   type AgentSkill,
   type LLMConfig,
@@ -90,7 +91,7 @@ function LlmSettings() {
   const xposed = useXposed();
   const [form, setForm] = useState<LLMConfig>(() => state.llm ?? emptyLLM);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string; title?: string } | null>(null);
   const [modelUrl, setModelUrl] = useState(DEFAULT_LOCAL_MODEL_URL);
   const [localBusy, setLocalBusy] = useState<string | null>(null);
   const [localMessage, setLocalMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -186,7 +187,7 @@ function LlmSettings() {
       apiKey: '',
       model: 'local',
     }));
-    setTestResult({ ok: true, message: 'Local endpoint selected. Save LLM to use it.' });
+    setTestResult({ ok: true, title: 'Local endpoint selected', message: 'Local endpoint selected. Save LLM to use it.' });
   };
 
   const runLocal = async (action: 'install' | 'download' | 'start' | 'stop') => {
@@ -339,7 +340,7 @@ function LlmSettings() {
 
           {testResult && (
             <Alert variant={testResult.ok ? 'default' : 'destructive'}>
-              <AlertTitle>{testResult.ok ? 'Connected' : 'Connection failed'}</AlertTitle>
+              <AlertTitle>{testResult.title ?? (testResult.ok ? 'Connected' : 'Connection failed')}</AlertTitle>
               <AlertDescription>{testResult.message}</AlertDescription>
             </Alert>
           )}
@@ -499,7 +500,7 @@ function SkillsSettings() {
       const skill: AgentSkill = {
         id: createAgentId('skill'),
         name: derivedName,
-        description: `Imported from ${url.trim()}`,
+        description: `Imported from ${redactManifestText(url.trim())}`,
         format: detected,
         content: text,
         source: 'url',
@@ -534,9 +535,9 @@ function SkillsSettings() {
           {state.skills.map((skill) => (
             <Card key={skill.id} className="gap-2">
               <CardHeader className="gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-sm">{skill.name}</CardTitle>
-                  <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <CardTitle className="min-w-0 break-words text-sm">{skill.name}</CardTitle>
+                  <div className="flex shrink-0 items-center gap-2">
                     <Badge variant="outline">{skill.format}</Badge>
                     <Badge variant="secondary">{skill.source}</Badge>
                     <Button
@@ -554,7 +555,7 @@ function SkillsSettings() {
                   </div>
                 </div>
                 {skill.description && (
-                  <CardDescription className="text-xs">{skill.description}</CardDescription>
+                  <CardDescription className="break-words text-xs">{skill.description}</CardDescription>
                 )}
               </CardHeader>
               <CardContent>
@@ -741,12 +742,12 @@ function McpSettings() {
     if (!url.trim()) return;
     const server: MCPServer = {
       id: createAgentId('mcp'),
-      name: url.trim(),
+      name: redactManifestText(url.trim()),
       type: urlType,
       url: url.trim(),
     };
     addMcpServer(server);
-    toast({ title: 'MCP server added', description: `${urlType} · ${url.trim()}` });
+    toast({ title: 'MCP server added', description: `${urlType} · ${server.name}` });
     setUrl('');
   };
 
@@ -794,9 +795,9 @@ function McpSettings() {
           {state.mcpServers.map((server) => (
             <Card key={server.id} className="gap-2">
               <CardHeader className="gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="font-mono text-sm">{server.name}</CardTitle>
-                  <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <CardTitle className="min-w-0 break-words font-mono text-sm">{server.name}</CardTitle>
+                  <div className="flex shrink-0 items-center gap-2">
                     <Badge variant="outline">{server.type}</Badge>
                     {server.type === 'http' && (
                       <Button
@@ -822,7 +823,7 @@ function McpSettings() {
                     </Button>
                   </div>
                 </div>
-                <CardDescription className="font-mono text-xs">
+                <CardDescription className="break-words font-mono text-xs">
                   {server.type === 'stdio'
                     ? `${server.command} ${(server.args ?? []).join(' ')}`.trim()
                     : server.url}
@@ -908,18 +909,18 @@ function McpSettings() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <Label>App URL</Label>
+            <Label htmlFor="app-url">App URL</Label>
             <div className="flex flex-col gap-2 sm:flex-row">
-              <Input readOnly value={appUrl} className="font-mono text-xs" />
+              <Input id="app-url" readOnly value={appUrl} className="font-mono text-xs" />
               <Button variant="outline" onClick={() => void copy(appUrl, 'App URL')}>
                 <Copy className="size-4" /> Copy
               </Button>
             </div>
           </div>
           <div className="space-y-2">
-            <Label>Agent manifest URL</Label>
+            <Label htmlFor="manifest-url">Agent manifest URL</Label>
             <div className="flex flex-col gap-2 sm:flex-row">
-              <Input readOnly value={manifestUrl} className="font-mono text-xs" />
+              <Input id="manifest-url" readOnly value={manifestUrl} className="font-mono text-xs" />
               <Button variant="outline" onClick={() => void copy(manifestUrl, 'Manifest URL')}>
                 <Copy className="size-4" /> Copy
               </Button>
@@ -955,12 +956,25 @@ function McpSettings() {
 
 export function Settings() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get('tab') ?? 'llm';
+  const { ready } = useAgentState();
+  const requestedTab = searchParams.get('tab') ?? 'llm';
+  const tab = ['llm', 'skills', 'mcp'].includes(requestedTab) ? requestedTab : 'invalid';
+
+  if (!ready) {
+    return (
+      <div className="min-h-screen bg-background">
+        <AppHeader />
+        <main id="main-content" className="container py-8">
+          <p className="text-sm text-muted-foreground">Loading secure settings…</p>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
-      <main className="container py-8">
+      <main id="main-content" className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Settings</h1>
         <p className="text-sm text-muted-foreground">
@@ -979,14 +993,20 @@ export function Settings() {
             <Plug className="size-4" /> MCP
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="llm" className="mt-4">
+        <TabsContent value="llm" forceMount className="mt-4 data-[state=inactive]:hidden">
           <LlmSettings />
         </TabsContent>
-        <TabsContent value="skills" className="mt-4">
+        <TabsContent value="skills" forceMount className="mt-4 data-[state=inactive]:hidden">
           <SkillsSettings />
         </TabsContent>
-        <TabsContent value="mcp" className="mt-4">
+        <TabsContent value="mcp" forceMount className="mt-4 data-[state=inactive]:hidden">
           <McpSettings />
+        </TabsContent>
+        <TabsContent value="invalid" className="mt-4">
+          <Alert variant="destructive">
+            <AlertTitle>Unknown settings tab</AlertTitle>
+            <AlertDescription>Choose LLM, Skills or MCP from the tab list.</AlertDescription>
+          </Alert>
         </TabsContent>
       </Tabs>
       </main>

@@ -21,6 +21,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -41,6 +45,8 @@ public class PrivilegesPlugin extends Plugin {
 
     private PluginCall pendingPermissionCall;
     private Boolean cachedRoot;
+    private final Map<String, Process> activeProcesses = new ConcurrentHashMap<>();
+    private final Set<String> cancelledExecutions = ConcurrentHashMap.newKeySet();
 
     private final Shizuku.OnRequestPermissionResultListener permissionListener =
         (requestCode, grantResult) -> {
@@ -73,6 +79,11 @@ public class PrivilegesPlugin extends Plugin {
             // Nothing to clean up on older clients.
         }
         pendingPermissionCall = null;
+        for (Process process : activeProcesses.values()) {
+            process.destroyForcibly();
+        }
+        activeProcesses.clear();
+        cancelledExecutions.clear();
         super.handleOnDestroy();
     }
 
@@ -100,6 +111,10 @@ public class PrivilegesPlugin extends Plugin {
     @PluginMethod
     public void exec(PluginCall call) {
         String command = call.getString("command", "");
+        String executionId = call.getString("executionId", "");
+        if (executionId == null || executionId.isEmpty()) {
+            executionId = UUID.randomUUID().toString();
+        }
         JSArray args = call.getArray("args", new JSArray());
         int timeoutMs = boundedInt(call.getInt("timeoutMs", DEFAULT_TIMEOUT_MS), 1_000, MAX_TIMEOUT_MS);
         int maxOutputBytes = boundedInt(
@@ -127,6 +142,7 @@ public class PrivilegesPlugin extends Plugin {
             argList.add(value);
         }
 
+        final String requestedExecutionId = executionId;
         new Thread(() -> {
             long started = System.nanoTime();
             Process process = null;
@@ -142,6 +158,10 @@ public class PrivilegesPlugin extends Plugin {
                     process = new ProcessBuilder(buildCommandArray(command, argList)).start();
                     shell = "normal";
                 }
+                activeProcesses.put(requestedExecutionId, process);
+                if (cancelledExecutions.contains(requestedExecutionId)) {
+                    process.destroyForcibly();
+                }
                 process.getOutputStream().close();
 
                 StreamReader stdout = new StreamReader(process.getInputStream(), maxOutputBytes);
@@ -152,7 +172,8 @@ public class PrivilegesPlugin extends Plugin {
                 stderrThread.start();
 
                 boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-                if (!finished) {
+                boolean cancelled = cancelledExecutions.contains(requestedExecutionId);
+                if (!finished && !cancelled) {
                     process.destroyForcibly();
                     process.waitFor(2, TimeUnit.SECONDS);
                 }
@@ -161,23 +182,41 @@ public class PrivilegesPlugin extends Plugin {
 
                 long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 JSObject result = new JSObject();
-                result.put("ok", finished && process.exitValue() == 0);
+                result.put("ok", finished && !cancelled && process.exitValue() == 0);
                 result.put("stdout", stdout.getText());
                 result.put("stderr", stderr.getText());
-                result.put("exitCode", finished ? process.exitValue() : -1);
+                result.put("exitCode", cancelled ? -1 : finished ? process.exitValue() : -1);
                 result.put("shell", shell);
-                result.put("timedOut", !finished);
+                result.put("timedOut", !finished && !cancelled);
+                result.put("cancelled", cancelled);
                 result.put("truncated", stdout.truncated || stderr.truncated);
                 result.put("durationMs", durationMs);
                 call.resolve(result);
             } catch (Exception e) {
                 call.reject("Execution failed: " + e.getMessage(), e);
             } finally {
+                activeProcesses.remove(requestedExecutionId);
+                cancelledExecutions.remove(requestedExecutionId);
                 if (process != null && process.isAlive()) {
                     process.destroyForcibly();
                 }
             }
         }, "DaHooker-exec").start();
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        String executionId = call.getString("executionId", "");
+        if (executionId == null || executionId.isEmpty()) {
+            call.reject("executionId is required");
+            return;
+        }
+        cancelledExecutions.add(executionId);
+        Process process = activeProcesses.remove(executionId);
+        if (process != null) {
+            process.destroyForcibly();
+        }
+        call.resolve();
     }
 
     @PluginMethod

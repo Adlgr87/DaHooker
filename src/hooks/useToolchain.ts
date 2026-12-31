@@ -21,8 +21,8 @@ export function useToolchain() {
   const [verifying, setVerifying] = useState(false);
 
   const runCheck = useCallback(
-    async (tool: ToolDefinition): Promise<boolean> => {
-      const result = await privileges.exec('sh', ['-c', tool.check]);
+    async (tool: ToolDefinition, signal?: AbortSignal): Promise<boolean> => {
+      const result = await privileges.exec('sh', ['-c', tool.check], { signal });
       if (!result) return false;
       return result.exitCode === 0 && (result.stdout.trim().length > 0 || result.stderr.trim().length > 0);
     },
@@ -30,13 +30,13 @@ export function useToolchain() {
   );
 
   const verifyOne = useCallback(
-    async (tool: ToolDefinition): Promise<ToolStatus> => {
+    async (tool: ToolDefinition, signal?: AbortSignal): Promise<ToolStatus> => {
       setStatuses((prev) => ({ ...prev, [tool.id]: 'checking' }));
       if (!privileges.isNative) {
         setStatuses((prev) => ({ ...prev, [tool.id]: 'unknown' }));
         return 'unknown';
       }
-      const ok = await runCheck(tool);
+      const ok = await runCheck(tool, signal);
       const status: ToolStatus = ok ? 'installed' : 'missing';
       setStatuses((prev) => ({ ...prev, [tool.id]: status }));
       return status;
@@ -44,12 +44,12 @@ export function useToolchain() {
     [privileges.isNative, runCheck],
   );
 
-  const verifyAll = useCallback(async () => {
+  const verifyAll = useCallback(async (signal?: AbortSignal) => {
     setVerifying(true);
     const next: Record<string, ToolStatus> = {};
     try {
       for (const tool of TOOLS) {
-        next[tool.id] = await verifyOne(tool);
+        next[tool.id] = await verifyOne(tool, signal);
       }
       return next;
     } finally {
@@ -58,13 +58,14 @@ export function useToolchain() {
   }, [verifyOne]);
 
   const install = useCallback(
-    async (tool: ToolDefinition) => {
+    async (tool: ToolDefinition, signal?: AbortSignal) => {
       setBusyId(tool.id);
       try {
         if (tool.target === 'termux') {
           const result = await xposed.runInTermux(tool.install, {
             waitForResult: true,
             timeoutMs: 600_000,
+            signal,
           });
           const message = result
             ? result.queued
@@ -72,12 +73,13 @@ export function useToolchain() {
               : `exit=${result.exitCode ?? 'unknown'}\n${[result.stdout, result.stderr].filter(Boolean).join('\n').trim() || 'Command finished (no output).'}`
             : 'Could not reach Termux. Install Termux + Termux:Tasker from F-Droid.';
           setOutput((prev) => ({ ...prev, [tool.id]: message }));
-          await verifyOne(tool);
+          await verifyOne(tool, signal);
           return message;
         }
         const result = await privileges.exec('sh', ['-c', tool.install], {
           timeoutMs: 600_000,
           maxOutputBytes: 2 * 1024 * 1024,
+          signal,
         });
         const message = result?.stdout || result?.stderr || 'Command finished (no output).';
         setOutput((prev) => ({ ...prev, [tool.id]: message }));

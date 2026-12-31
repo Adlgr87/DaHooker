@@ -1,7 +1,7 @@
 {
   "name": "DaHooker",
   "type": "agent",
-  "description": "Free web-based Nostr client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.",
+  "description": "Android toolkit for Xposed/LSPosed self-process hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.",
   "version": "1.1.0",
   "endpoints": {
     "home": "/",

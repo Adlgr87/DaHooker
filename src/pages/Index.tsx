@@ -1,4 +1,5 @@
 import { useSeoMeta } from '@unhead/react';
+import { Capacitor } from '@capacitor/core';
 import { Link } from 'react-router-dom';
 import { AppHeader } from '@/components/AppHeader';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -45,19 +46,19 @@ const projectEntries = [
   {
     icon: Terminal,
     title: 'Xposed Project',
-    description: 'Hooks, visual editor and project code workspace.',
+    description: 'Self-process hook lab and module diagnostics.',
     tab: 'xposed',
   },
   {
     icon: Wrench,
     title: 'Frida Project',
-    description: 'Script management, target switching and hook bundles.',
+    description: 'Frida server control and AI-assisted scripting.',
     tab: 'frida',
   },
   {
     icon: Box,
     title: 'Repository',
-    description: 'Community modules and Frida hook repositories.',
+    description: 'External module registry guidance (placeholder).',
     tab: 'repository',
   },
 ];
@@ -96,7 +97,7 @@ const Index = () => {
   useSeoMeta({
     title: 'DaHooker — Android Xposed, Frida and AI Reverse toolkit',
     description:
-      'A free, open-source web client for Xposed/LSPosed, Frida, Zygisk and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
+      'An Android toolkit for Xposed/LSPosed hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
   });
 
   const { state } = useAgentState();
@@ -119,13 +120,13 @@ const Index = () => {
   const runCommand = async () => {
     const trimmed = command.trim();
     if (!trimmed) return;
-    const [bin, ...rest] = trimmed.split(/\s+/);
-    await privileges.exec(bin, rest);
+    await privileges.exec('sh', ['-c', trimmed]);
   };
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
+      <main id="main-content">
 
       {/* Hero */}
       <section className="relative overflow-hidden border-b">
@@ -133,7 +134,7 @@ const Index = () => {
         <div className="container relative py-14">
           <div className="mx-auto max-w-3xl text-center">
             <Badge variant="secondary" className="mb-4">
-              Free &amp; open source · root + Shizuku
+              Free Android toolkit · root + Shizuku
             </Badge>
             <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
               DaHooker
@@ -251,19 +252,19 @@ const Index = () => {
             icon={Layers}
             name="Xposed"
             description="Xposed/LSPosed module status and hook framework."
-            badge={<Badge variant="outline">Web build</Badge>}
+            badge={<Badge variant="outline">{Capacitor.isNativePlatform() ? 'Android' : 'Web build'}</Badge>}
           />
           <PrivilegeCard
             icon={Bug}
             name="Frida"
             description="Frida instrumentation and Zygisk runtime status."
-            badge={<Badge variant="outline">Web build</Badge>}
+            badge={<Badge variant="outline">{Capacitor.isNativePlatform() ? 'Android' : 'Web build'}</Badge>}
           />
           <PrivilegeCard
             icon={Cpu}
             name="Zygisk module"
-            description="Zygisk/Frida module deployment status."
-            badge={<Badge variant="outline">Web build</Badge>}
+            description="No Zygisk module is packaged in this build."
+            badge={<Badge variant="outline">Not integrated</Badge>}
           />
         </div>
       </section>
@@ -282,6 +283,7 @@ const Index = () => {
           <CardContent className="space-y-3">
             <div className="flex flex-col gap-2 sm:flex-row">
               <Input
+                id="privileged-command"
                 value={command}
                 onChange={(event) => setCommand(event.target.value)}
                 onKeyDown={(event) => {
@@ -290,6 +292,7 @@ const Index = () => {
                 placeholder="id, getprop ro.build.version.release, pm list packages…"
                 className="font-mono text-xs"
                 disabled={!privileges.isNative}
+                aria-label="Privileged shell command"
               />
               <Button
                 onClick={() => void runCommand()}
@@ -307,6 +310,8 @@ const Index = () => {
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Badge variant="outline">{privileges.result.shell}</Badge>
                   <span>exit {privileges.result.exitCode}</span>
+                  {privileges.result.timedOut && <Badge variant="destructive">timed out</Badge>}
+                  {privileges.result.truncated && <Badge variant="secondary">truncated</Badge>}
                 </div>
                 <pre className="max-h-72 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
                   {privileges.result.stdout}
@@ -326,14 +331,14 @@ const Index = () => {
             <CardHeader>
               <CardTitle className="text-base">LSPosed / Vector</CardTitle>
               <CardDescription>
-                Marcos de hooking y herramientas detectados en el dispositivo.
+                Hooking frameworks and tools detected on the device.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {xposed.frameworks.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  No se detectaron frameworks (LSPosed, Vector, Xposed, EdXposed, Magisk,
-                  KernelSU, APatch, Zygisk, Shizuku, Termux o Frida).
+                  No frameworks detected (LSPosed, Vector, Xposed, EdXposed, Magisk,
+                  KernelSU, APatch, Zygisk, Shizuku, Termux or Frida).
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-2">
@@ -353,40 +358,40 @@ const Index = () => {
                   size="sm"
                   onClick={() => void xposed.openApp('org.lsposed.manager')}
                 >
-                  Abrir LSPosed
+                  Open LSPosed
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => void xposed.openApp('io.github.jingmatrix.vector')}
                 >
-                  Abrir Vector
+                  Open Vector
                 </Button>
               </div>
             </CardContent>
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Módulo Xposed</CardTitle>
+              <CardTitle className="text-base">Xposed module</CardTitle>
               <CardDescription>
                 Estado del módulo integrado cuando LSPosed/Vector lo carga en este proceso.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
               <div>
-                Estado:{' '}
+                State:{' '}
                 {xposed.state?.loaded ? (
-                  <Badge variant="default">Cargado</Badge>
+                  <Badge variant="default">Loaded</Badge>
                 ) : (
-                  <Badge variant="secondary">No cargado</Badge>
+                  <Badge variant="secondary">Not loaded</Badge>
                 )}
               </div>
               <div className="text-muted-foreground">
-                Hooks: {xposed.state?.hooks?.join(', ') || 'ninguno'}
+                Hooks: {xposed.state?.hooks?.join(', ') || 'none'}
               </div>
               <Link to="/projects?tab=quick">
                 <Button variant="outline" size="sm">
-                  Gestionar Quick Functions
+                  Manage Quick Functions
                 </Button>
               </Link>
             </CardContent>
@@ -395,21 +400,20 @@ const Index = () => {
             <CardHeader>
               <CardTitle className="text-base">Termux</CardTitle>
               <CardDescription>
-                Ejecución nativa dentro de Termux (Termux:Tasker) para las herramientas
-                de ingeniería inversa.
+                Native execution inside Termux (Termux:Tasker) for reverse-engineering tools.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
               <div>
                 {xposed.frameworks.some((fw) => fw.package === 'com.termux') ? (
-                  <Badge variant="default">Instalado</Badge>
+                  <Badge variant="default">Installed</Badge>
                 ) : (
-                  <Badge variant="secondary">No detectado</Badge>
+                  <Badge variant="secondary">Not detected</Badge>
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Instala Termux y Termux:Tasker desde F-Droid. La IA ejecuta comandos en
-                Termux con <span className="font-mono">run_termux</span>.
+                Install Termux and Termux:Tasker from F-Droid. The AI runs commands in
+                Termux with <span className="font-mono">run_termux</span>.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -417,14 +421,15 @@ const Index = () => {
                   size="sm"
                   onClick={() => void xposed.openApp('com.termux')}
                 >
-                  Abrir Termux
+                  Open Termux
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => void xposed.runInTermux('echo connected-from-dahooker')}
+                  disabled={!xposed.isNative}
                 >
-                  Probar
+                  Test
                 </Button>
               </div>
             </CardContent>
@@ -433,7 +438,7 @@ const Index = () => {
       </section>
 
       {/* Device toolkit */}
-      <section className="container pb-12">
+      <section id="toolkit" className="container pb-12">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-xl font-semibold">Device toolkit</h2>
           <Button
@@ -442,7 +447,7 @@ const Index = () => {
             onClick={() => void toolchain.verifyAll()}
             disabled={toolchain.verifying}
           >
-            {toolchain.verifying ? 'Verificando…' : 'Verificar todo'}
+            {toolchain.verifying ? 'Verifying…' : 'Verify all'}
           </Button>
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -467,7 +472,7 @@ const Index = () => {
                           : 'secondary'
                     }
                   >
-                    {status === 'installed' ? 'OK' : status === 'missing' ? 'Falta' : status === 'checking' ? '…' : '—'}
+                    {status === 'installed' ? 'OK' : status === 'missing' ? 'Missing' : status === 'checking' ? '…' : '—'}
                   </Badge>
                   <Button
                     variant="ghost"
@@ -475,7 +480,7 @@ const Index = () => {
                     disabled={toolchain.busyId === tool.id || !privileges.isNative}
                     onClick={() => void toolchain.install(tool)}
                   >
-                    Instalar
+                    Install
                   </Button>
                 </div>
               </div>
@@ -548,9 +553,11 @@ const Index = () => {
         </div>
       </section>
 
+      </main>
+
       <footer className="border-t">
         <div className="container flex flex-col items-center justify-between gap-3 py-6 text-sm text-muted-foreground sm:flex-row">
-          <span>DaHooker — free and open source.</span>
+          <span>DaHooker — Android reverse-engineering toolkit.</span>
           <span className="flex items-center gap-2">
             <Link to="/settings" className="inline-flex items-center gap-1 hover:text-foreground">
               <Settings className="size-3.5" /> Settings

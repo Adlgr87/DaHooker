@@ -102,10 +102,27 @@ export function useXposed() {
 
   const runInTermux = useCallback(async (
     command: string,
-    options: { waitForResult?: boolean; timeoutMs?: number } = {},
+    options: { waitForResult?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
   ) => {
+    const executionId = crypto.randomUUID();
+    const signal = options.signal;
     try {
-      return await XposedStatus.runInTermux({ command, ...options });
+      const pending = XposedStatus.runInTermux({
+        command,
+        waitForResult: options.waitForResult,
+        timeoutMs: options.timeoutMs,
+        executionId,
+      });
+      const onAbort = () => {
+        void XposedStatus.cancelTermux({ executionId }).catch(() => undefined);
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        return await pending;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Termux execution failed');
       return null;

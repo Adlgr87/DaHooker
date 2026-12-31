@@ -45,15 +45,15 @@ interface QuickFunction {
 }
 
 const quickFunctions: QuickFunction[] = [
-  { key: 'injectTip', description: 'Show an injection tip overlay when a target app starts.' },
-  { key: 'removeScreenshotDetection', description: 'Disable screenshot/capture detection (strip FLAG_SECURE).' },
-  { key: 'removeDialogs', description: 'Auto-dismiss system dialogs triggered by the target app.' },
-  { key: 'removeCaptureDetection', description: 'Bypass screen-capture and record detection.' },
-  { key: 'modifiedVersion', description: 'Spoof the reported app version to the target.' },
-  { key: 'hideXposed', description: 'Hide Xposed/LSPosed/Vector/Magisk traces from the target app.' },
-  { key: 'hideRoot', description: 'Hide root indicators (su, Magisk, busybox) from the target.' },
-  { key: 'hideApps', description: 'Hide selected apps from the target app package list.' },
-  { key: 'algorithmicTracking', description: 'Neutralize algorithmic tracking and telemetry calls.' },
+  { key: 'injectTip', description: 'Show an injection tip overlay inside the DaHooker hook-lab process.' },
+  { key: 'removeScreenshotDetection', description: 'Strip FLAG_SECURE inside the DaHooker hook-lab process.' },
+  { key: 'removeDialogs', description: 'Auto-dismiss dialogs inside the DaHooker hook-lab process.' },
+  { key: 'removeCaptureDetection', description: 'Bypass capture flags inside the DaHooker hook-lab process.' },
+  { key: 'modifiedVersion', description: 'Spoof the version reported inside the DaHooker hook-lab process.' },
+  { key: 'hideXposed', description: 'Hide framework traces inside the DaHooker hook-lab process.' },
+  { key: 'hideRoot', description: 'Hide root indicators inside the DaHooker hook-lab process.' },
+  { key: 'hideApps', description: 'Hide selected packages inside the DaHooker hook-lab process.' },
+  { key: 'algorithmicTracking', description: 'Test tracking hooks inside the DaHooker hook-lab process.' },
 ];
 
 function QuickFunctions() {
@@ -80,7 +80,8 @@ function QuickFunctions() {
           <h3 className="font-medium">Quick Functions</h3>
           <p className="text-sm text-muted-foreground">
             Toggle real hooks. They are written to the module config and applied the next
-            time LSPosed/Vector loads this app.
+            time LSPosed/Vector loads DaHooker. This build is a self-process hook lab and
+            does not inject third-party apps.
           </p>
         </div>
         <Badge variant={xposed.state?.loaded ? 'default' : 'secondary'}>
@@ -119,11 +120,16 @@ function QuickFunctions() {
           <CardHeader>
             <CardTitle className="font-mono text-sm">modifiedVersion</CardTitle>
             <CardDescription className="text-xs">
-              Version string reported to the hooked app. Leave empty to disable.
+              Version string reported inside the hooked DaHooker process. Leave empty to disable.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
-            <Input value={versionValue} onChange={(event) => setVersion(event.target.value)} placeholder="9.9.9" />
+            <Input
+              value={versionValue}
+              onChange={(event) => setVersion(event.target.value)}
+              placeholder="9.9.9"
+              aria-label="Modified version string"
+            />
             <Button
               size="sm"
               disabled={!xposed.isNative || xposed.busy}
@@ -141,7 +147,7 @@ function QuickFunctions() {
           <CardHeader>
             <CardTitle className="font-mono text-sm">hideApps</CardTitle>
             <CardDescription className="text-xs">
-              One package name per line to hide from the hooked app.
+              One package name per line to hide inside the hooked DaHooker process.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
@@ -150,6 +156,7 @@ function QuickFunctions() {
               onChange={(event) => setHiddenApps(event.target.value)}
               placeholder={'com.example.app\ncom.another.app'}
               className="min-h-20 font-mono text-xs"
+              aria-label="Packages to hide, one per line"
             />
             <Button
               size="sm"
@@ -246,19 +253,19 @@ function AiReverse() {
         mcpServers: state.mcpServers,
         requestApproval,
         execPrivileged: async (command) => {
-          const result = await privileges.exec('sh', ['-c', command]);
+          const result = await privileges.exec('sh', ['-c', command], { signal: controller.signal });
           if (!result) return 'Command could not run on this device.';
           return `shell: ${result.shell}\nexit: ${result.exitCode}\ntimedOut: ${result.timedOut ?? false}\ntruncated: ${result.truncated ?? false}\n\n${result.stdout}${result.stderr}`;
         },
         runTermux: async (command) => {
-          const result = await xposed.runInTermux(command);
+          const result = await xposed.runInTermux(command, { signal: controller.signal });
           if (!result) return 'Could not reach Termux.';
           if (result.queued) return `Queued in Termux: ${command}`;
           const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
           return `exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`;
         },
         checkToolchain: async () => {
-          const statuses = await toolchain.verifyAll();
+          const statuses = await toolchain.verifyAll(controller.signal);
           return TOOLS.map(
             (tool) => `${tool.name}: ${statuses[tool.id] ?? 'unknown'}`,
           ).join('\n');
@@ -266,7 +273,7 @@ function AiReverse() {
         installTool: async (id) => {
           const tool = getTool(id);
           if (!tool) return `Unknown tool: ${id}`;
-          return toolchain.install(tool);
+          return toolchain.install(tool, controller.signal);
         },
         xposedStatus: async () => {
           const current = await xposed.refresh();
@@ -289,22 +296,22 @@ function AiReverse() {
             const result = await privileges.exec('sh', [
               '-c',
               'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
-            ]);
+            ], { signal: controller.signal });
             return result?.stdout || result?.stderr || 'start requested';
           }
           if (action === 'stop') {
-            const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true']);
+            const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true'], { signal: controller.signal });
             return result?.stdout || 'stop requested';
           }
           const result = await privileges.exec('sh', [
             '-c',
             'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
-          ]);
+          ], { signal: controller.signal });
           return result?.stdout || 'status unavailable';
         },
         analyzeSo: async (soPath) => {
-          const result = await privileges.exec('sh', ['-c', buildSoScript(soPath)]);
-          if (!result) return 'No se pudo analizar la librería en este dispositivo.';
+          const result = await privileges.exec('sh', ['-c', buildSoScript(soPath)], { signal: controller.signal });
+          if (!result) return 'Could not analyze the library on this device.';
           const parsed = parseSoOutput(result.stdout + result.stderr);
           return [
             '== ELF Info ==',
@@ -385,11 +392,12 @@ function AiReverse() {
                 void send();
               }
             }}
-            placeholder="Analiza este paquete, verifica la toolchain, arranca frida-server…"
+            placeholder="Analyze this package, check the toolchain, start frida-server…"
             className="min-h-10 flex-1"
+            aria-label="AI Reverse message"
           />
           {isLoading ? (
-            <Button variant="outline" onClick={stop}>
+            <Button variant="outline" onClick={stop} title="Stop waiting. Native HTTP or Termux work already started may continue.">
               <Square className="size-4" /> Stop
             </Button>
           ) : (
@@ -450,8 +458,9 @@ function XposedProject() {
         <CardHeader>
           <CardTitle className="text-sm">Module entry points</CardTitle>
           <CardDescription>
-            This app ships a real Xposed module. Add it to the LSPosed/Vector scope to load
-            the hooks in this process.
+            This app ships a real Xposed module. Enable DaHooker in LSPosed/Vector to
+            load hooks in the DaHooker process. This build is a self-process hook lab;
+            it does not inject third-party apps.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-1.5">
@@ -514,26 +523,33 @@ function XposedProject() {
 function FridaProject() {
   const privileges = usePrivileges();
   const [output, setOutput] = useState<string>('');
+  const [busy, setBusy] = useState(false);
 
   const frida = async (action: 'start' | 'stop' | 'status') => {
-    if (action === 'start') {
+    if (!privileges.isNative || busy) return;
+    setBusy(true);
+    try {
+      if (action === 'start') {
+        const result = await privileges.exec('sh', [
+          '-c',
+          'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
+        ]);
+        setOutput(result ? (result.stdout || result.stderr || 'start requested') : 'Could not execute Frida command. Root/Shizuku is required.');
+        return;
+      }
+      if (action === 'stop') {
+        const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true']);
+        setOutput(result ? (result.stdout || 'stop requested') : 'Could not execute Frida command. Root/Shizuku is required.');
+        return;
+      }
       const result = await privileges.exec('sh', [
         '-c',
-        'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
+        'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
       ]);
-      setOutput(result?.stdout || result?.stderr || 'start requested');
-      return;
+      setOutput(result ? (result.stdout || result.stderr || 'status unavailable') : 'Could not execute Frida command. Root/Shizuku is required.');
+    } finally {
+      setBusy(false);
     }
-    if (action === 'stop') {
-      const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true']);
-      setOutput(result?.stdout || 'stop requested');
-      return;
-    }
-    const result = await privileges.exec('sh', [
-      '-c',
-      'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
-    ]);
-    setOutput(result?.stdout || result?.stderr || 'status unavailable');
   };
 
   return (
@@ -546,19 +562,19 @@ function FridaProject() {
         <CardHeader>
           <CardTitle className="text-sm">On-device frida-server</CardTitle>
           <CardDescription>
-            Start/stop the server with root or Shizuku. Install it first from Settings →
-            Device if missing.
+            Start/stop the server with root or Shizuku. Install it first from Home →
+            Device toolkit if missing.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => void frida('start')}>
+            <Button variant="outline" size="sm" onClick={() => void frida('start')} disabled={!privileges.isNative || busy}>
               Start
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void frida('stop')}>
+            <Button variant="outline" size="sm" onClick={() => void frida('stop')} disabled={!privileges.isNative || busy}>
               Stop
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void frida('status')}>
+            <Button variant="outline" size="sm" onClick={() => void frida('status')} disabled={!privileges.isNative || busy}>
               Status
             </Button>
           </div>
@@ -595,13 +611,13 @@ function SoAnalysisPanel() {
     try {
       const output = await privileges.exec('sh', ['-c', buildSoScript(path.trim())]);
       if (!output) {
-        setError('No se pudo ejecutar el análisis. Requiere root/Shizuku y binutils en Termux.');
+        setError('Could not run the analysis. Root/Shizuku and Termux binutils are required.');
         return;
       }
       setResult(parseSoOutput(output.stdout + output.stderr));
       setSection('info');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Análisis fallido');
+      setError(err instanceof Error ? err.message : 'Analysis failed');
     } finally {
       setBusy(false);
     }
@@ -622,8 +638,8 @@ function SoAnalysisPanel() {
         <div>
           <h3 className="font-medium">SO Analysis</h3>
           <p className="text-sm text-muted-foreground">
-            ELF header, sections, exports, imports, JNI symbols y strings de una librería
-            del dispositivo (readelf/objdump/strings de Termux).
+            ELF header, sections, exports, imports, JNI symbols and strings from a library
+            on the device (readelf/objdump/strings from Termux).
           </p>
         </div>
         <Badge variant="outline">.so</Badge>
@@ -631,9 +647,9 @@ function SoAnalysisPanel() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Archivo</CardTitle>
+          <CardTitle className="text-sm">Library</CardTitle>
           <CardDescription>
-            Ruta absoluta de la librería, por ejemplo{' '}
+            Absolute library path, for example{' '}
             <span className="font-mono">/data/app/.../lib/arm64/libfoo.so</span>.
           </CardDescription>
         </CardHeader>
@@ -643,13 +659,14 @@ function SoAnalysisPanel() {
             onChange={(event) => setPath(event.target.value)}
             className="font-mono text-xs"
             placeholder="/data/app/.../lib/arm64/libfoo.so"
+            aria-label="Shared library path"
           />
           <Button
             onClick={() => void analyze()}
             disabled={busy || !path.trim() || !privileges.isNative}
             className="shrink-0"
           >
-            {busy ? 'Analizando…' : 'Analizar'}
+            {busy ? 'Analyzing…' : 'Analyze'}
           </Button>
         </CardContent>
       </Card>
@@ -676,7 +693,7 @@ function SoAnalysisPanel() {
           </CardHeader>
           <CardContent className="pt-3">
             <pre className="max-h-[32rem] overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
-              {result[section as keyof SoAnalysis] || 'Sin datos.'}
+              {result[section as keyof SoAnalysis] || 'No data.'}
             </pre>
           </CardContent>
         </Card>
@@ -714,12 +731,13 @@ function Repository() {
 
 export function Project() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get('tab') ?? 'quick';
+  const requestedTab = searchParams.get('tab') ?? 'quick';
+  const tab = TABS.some((item) => item.value === requestedTab) ? requestedTab : 'invalid';
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
-      <main className="container py-8">
+      <main id="main-content" className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Project</h1>
         <p className="text-sm text-muted-foreground">
@@ -740,23 +758,29 @@ export function Project() {
             </TabsTrigger>
           ))}
         </TabsList>
-        <TabsContent value="quick" className="mt-4">
+        <TabsContent value="quick" forceMount className="mt-4 data-[state=inactive]:hidden">
           <QuickFunctions />
         </TabsContent>
-        <TabsContent value="ai" className="mt-4">
+        <TabsContent value="ai" forceMount className="mt-4 data-[state=inactive]:hidden">
           <AiReverse />
         </TabsContent>
-        <TabsContent value="xposed" className="mt-4">
+        <TabsContent value="xposed" forceMount className="mt-4 data-[state=inactive]:hidden">
           <XposedProject />
         </TabsContent>
-        <TabsContent value="frida" className="mt-4">
+        <TabsContent value="frida" forceMount className="mt-4 data-[state=inactive]:hidden">
           <FridaProject />
         </TabsContent>
-        <TabsContent value="so" className="mt-4">
+        <TabsContent value="so" forceMount className="mt-4 data-[state=inactive]:hidden">
           <SoAnalysisPanel />
         </TabsContent>
-        <TabsContent value="repository" className="mt-4">
+        <TabsContent value="repository" forceMount className="mt-4 data-[state=inactive]:hidden">
           <Repository />
+        </TabsContent>
+        <TabsContent value="invalid" className="mt-4">
+          <Alert variant="destructive">
+            <AlertTitle>Unknown project tab</AlertTitle>
+            <AlertDescription>Choose one of the available project workspaces.</AlertDescription>
+          </Alert>
         </TabsContent>
       </Tabs>
       </main>

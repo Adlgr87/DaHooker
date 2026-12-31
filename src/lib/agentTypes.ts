@@ -202,12 +202,20 @@ function publicServerUrl(value?: string): string | null {
   }
 }
 
+export function redactManifestText(value: string): string {
+  return value.replace(/https?:\/\/[^\s<>"']+/gi, (match) => {
+    const trailing = match.match(/[),.;!?]+$/)?.[0] ?? '';
+    const raw = trailing ? match.slice(0, -trailing.length) : match;
+    return `${publicServerUrl(raw) ?? '[redacted-url]'}${trailing}`;
+  });
+}
+
 export function buildAgentManifest(state: AgentState): Record<string, unknown> {
   return {
     name: 'DaHooker',
     type: 'agent',
     description:
-      'Free web-based Nostr client for Xposed/LSPosed, Frida and AI Reverse workflows. Bring your own LLM, add agent skills, and connect via MCP.',
+      'Android toolkit for Xposed/LSPosed hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
     version: '1.1.0',
     url: typeof window !== 'undefined' ? window.location.origin : '',
     endpoints: {
@@ -230,17 +238,17 @@ export function buildAgentManifest(state: AgentState): Record<string, unknown> {
         import: ['json', 'url'],
         count: state.skills.length,
         list: state.skills.map((skill) => ({
-          name: skill.name,
-          description: skill.description,
+          name: redactManifestText(skill.name),
+          description: redactManifestText(skill.description),
           format: skill.format,
-          source: skill.source,
+          source: redactManifestText(skill.source),
         })),
       },
       mcp: {
         modes: ['http'],
         count: state.mcpServers.length,
         servers: state.mcpServers.map((server) => ({
-          name: server.name,
+          name: redactManifestText(server.name),
           type: server.type,
           url: publicServerUrl(server.url),
         })),

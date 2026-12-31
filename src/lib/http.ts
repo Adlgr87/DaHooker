@@ -25,6 +25,12 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+function normalizeHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+}
+
 /**
  * Use Capacitor's native HTTP client on Android so local LLM endpoints work
  * without WebView mixed-content/CORS restrictions. Web uses the Fetch API.
@@ -51,7 +57,7 @@ export async function httpText(
       : response.data == null
         ? ''
         : JSON.stringify(response.data);
-    return { status: response.status, ok: response.status >= 200 && response.status < 300, text, headers: response.headers };
+    return { status: response.status, ok: response.status >= 200 && response.status < 300, text, headers: normalizeHeaders(response.headers) };
   }
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs);

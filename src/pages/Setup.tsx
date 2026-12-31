@@ -45,6 +45,25 @@ export default function Setup() {
   const xposed = useXposed();
   const toolchain = useToolchain();
   const [checking, setChecking] = useState(false);
+  const [termuxBusy, setTermuxBusy] = useState(false);
+  const [termuxMessage, setTermuxMessage] = useState<string | null>(null);
+
+  const testTermux = async () => {
+    if (!xposed.isNative || termuxBusy) return;
+    setTermuxBusy(true);
+    setTermuxMessage(null);
+    try {
+      const result = await xposed.runInTermux('echo connected-from-dahooker');
+      if (!result) {
+        setTermuxMessage(xposed.error ?? 'Termux bridge test failed.');
+        return;
+      }
+      const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+      setTermuxMessage(`exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`);
+    } finally {
+      setTermuxBusy(false);
+    }
+  };
 
   const runChecks = async () => {
     setChecking(true);
@@ -76,7 +95,7 @@ export default function Setup() {
     <div className="min-h-screen bg-background">
       <AppHeader />
 
-      <main className="container space-y-6 py-8">
+      <main id="main-content" className="container space-y-6 py-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <Badge variant="secondary" className="mb-3">Device readiness</Badge>
@@ -156,10 +175,20 @@ export default function Setup() {
               <Button variant="outline" size="sm" onClick={() => void xposed.openApp('com.termux')}>
                 Open Termux
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => void xposed.runInTermux('echo connected-from-dahooker')}>
-                Test bridge
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void testTermux()}
+                disabled={!xposed.isNative || termuxBusy}
+              >
+                {termuxBusy ? 'Testing…' : 'Test bridge'}
               </Button>
             </CardContent>
+            {termuxMessage && (
+              <CardContent>
+                <pre className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">{termuxMessage}</pre>
+              </CardContent>
+            )}
           </Card>
 
           <Card>
@@ -170,7 +199,8 @@ export default function Setup() {
               </div>
               <CardTitle>Xposed module</CardTitle>
               <CardDescription>
-                Enable DaHooker in LSPosed/Vector and scope the apps you want to inspect.
+                Enable DaHooker in LSPosed/Vector to load the self-process hook lab.
+                This build does not inject third-party apps.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
@@ -209,12 +239,12 @@ export default function Setup() {
               </div>
               <CardTitle>Toolchain</CardTitle>
               <CardDescription>
-                Installed tools are verified on-device. Missing tools can be installed from the project screen.
+                Installed tools are verified on-device. Missing tools can be installed from Home → Device toolkit.
               </CardDescription>
             </CardHeader>
             <CardContent>
               <Button asChild variant="outline" size="sm">
-                <Link to="/projects">Open toolkit</Link>
+                <Link to="/#toolkit">Open toolkit</Link>
               </Button>
             </CardContent>
           </Card>

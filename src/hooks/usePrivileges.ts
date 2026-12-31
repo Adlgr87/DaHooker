@@ -33,14 +33,26 @@ export function usePrivileges() {
   const exec = useCallback(async (
     command: string,
     args?: string[],
-    options?: { timeoutMs?: number; maxOutputBytes?: number },
+    options?: { timeoutMs?: number; maxOutputBytes?: number; signal?: AbortSignal },
   ) => {
     setBusy(true);
     setError(null);
+    const executionId = crypto.randomUUID();
+    const signal = options?.signal;
     try {
-      const output = await Privileges.exec({ command, args, ...options });
-      setResult(output);
-      return output;
+      const pending = Privileges.exec({ command, args, timeoutMs: options?.timeoutMs, maxOutputBytes: options?.maxOutputBytes, executionId });
+      const onAbort = () => {
+        void Privileges.cancel({ executionId }).catch(() => undefined);
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        const output = await pending;
+        setResult(output);
+        return output;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Execution failed');
       return null;

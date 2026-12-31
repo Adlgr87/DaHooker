@@ -79,9 +79,10 @@ public class XposedStatusPlugin extends Plugin {
 
     private PluginCall pendingTermuxCall;
     private String pendingTermuxCommand;
+    private String pendingTermuxExecutionId;
     private boolean pendingTermuxWait;
     private int pendingTermuxTimeout;
-    private final Map<Integer, TermuxExecution> termuxExecutions = new HashMap<>();
+    private final Map<String, TermuxExecution> termuxExecutions = new HashMap<>();
     private BroadcastReceiver termuxReceiver;
     private int termuxExecutionId = 2000;
     private final SecureRandom termuxRandom = new SecureRandom();
@@ -98,8 +99,8 @@ public class XposedStatusPlugin extends Plugin {
         termuxReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                int id = intent.getIntExtra(TERMUX_EXTRA_ID, -1);
-                TermuxExecution execution = termuxExecutions.get(id);
+                String id = intent.getStringExtra(TERMUX_EXTRA_ID);
+                TermuxExecution execution = id == null ? null : termuxExecutions.get(id);
                 if (execution == null) return;
                 String token = intent.getStringExtra(TERMUX_EXTRA_TOKEN);
                 if (token == null || !token.equals(execution.token)) return;
@@ -111,7 +112,7 @@ public class XposedStatusPlugin extends Plugin {
                     return;
                 }
                 int err = result.getInt("err", -1);
-                if (err != -1) {
+                if (err != 0) {
                     execution.call.reject("Termux error: " + result.getString("errmsg", "unknown error"));
                     return;
                 }
@@ -149,6 +150,8 @@ public class XposedStatusPlugin extends Plugin {
         }
         termuxExecutions.clear();
         pendingTermuxCall = null;
+        pendingTermuxCommand = null;
+        pendingTermuxExecutionId = null;
         super.handleOnDestroy();
     }
 
@@ -280,6 +283,10 @@ public class XposedStatusPlugin extends Plugin {
             return;
         }
         boolean waitForResult = call.getBoolean("waitForResult", true);
+        String executionId = call.getString("executionId", "");
+        if (executionId == null || executionId.isEmpty()) {
+            executionId = "termux-" + (termuxExecutionId++);
+        }
         int timeoutMs = Math.max(1_000, Math.min(600_000, call.getInt("timeoutMs", 120_000)));
         try {
             if (!isInstalled(TERMUX_PACKAGE)) {
@@ -290,6 +297,7 @@ public class XposedStatusPlugin extends Plugin {
                 != PackageManager.PERMISSION_GRANTED) {
                 pendingTermuxCall = call;
                 pendingTermuxCommand = command;
+                pendingTermuxExecutionId = executionId;
                 pendingTermuxWait = waitForResult;
                 pendingTermuxTimeout = timeoutMs;
                 getActivity().runOnUiThread(() ->
@@ -300,10 +308,31 @@ public class XposedStatusPlugin extends Plugin {
                 );
                 return;
             }
-            startTermuxCommand(call, command, waitForResult, timeoutMs);
+            startTermuxCommand(call, command, executionId, waitForResult, timeoutMs);
         } catch (Exception e) {
             call.reject("runInTermux failed: " + e.getMessage(), e);
         }
+    }
+
+    @PluginMethod
+    public void cancelTermux(PluginCall call) {
+        String executionId = call.getString("executionId", "");
+        if (executionId == null || executionId.isEmpty()) {
+            call.reject("executionId is required");
+            return;
+        }
+        TermuxExecution execution = termuxExecutions.remove(executionId);
+        if (execution != null) {
+            execution.handler.removeCallbacks(execution.timeout);
+            execution.call.reject("Termux command cancelled");
+        }
+        if (executionId.equals(pendingTermuxExecutionId) && pendingTermuxCall != null) {
+            pendingTermuxCall.reject("Termux command cancelled");
+            pendingTermuxCall = null;
+            pendingTermuxCommand = null;
+            pendingTermuxExecutionId = null;
+        }
+        call.resolve();
     }
 
     @Override
@@ -319,21 +348,23 @@ public class XposedStatusPlugin extends Plugin {
         }
         PluginCall call = pendingTermuxCall;
         String command = pendingTermuxCommand;
+        String executionId = pendingTermuxExecutionId;
         boolean waitForResult = pendingTermuxWait;
         int timeoutMs = pendingTermuxTimeout;
         pendingTermuxCall = null;
         pendingTermuxCommand = null;
+        pendingTermuxExecutionId = null;
         if (call == null) return;
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (!granted) {
             call.reject("Termux denied the RUN_COMMAND permission");
             return;
         }
-        startTermuxCommand(call, command, waitForResult, timeoutMs);
+        startTermuxCommand(call, command, executionId, waitForResult, timeoutMs);
     }
 
-    private void startTermuxCommand(PluginCall call, String command, boolean waitForResult, int timeoutMs) {
-        Integer startedId = null;
+    private void startTermuxCommand(PluginCall call, String command, String executionId, boolean waitForResult, int timeoutMs) {
+        String startedId = null;
         TermuxExecution startedExecution = null;
         try {
             String base = "/data/data/" + TERMUX_PACKAGE + "/files";
@@ -353,17 +384,17 @@ public class XposedStatusPlugin extends Plugin {
 
             if (waitForResult) {
                 ensureTermuxReceiver();
-                int id = termuxExecutionId++;
+                int requestCode = termuxExecutionId++;
                 String token = Long.toHexString(termuxRandom.nextLong());
                 Intent resultIntent = new Intent(TERMUX_RESULT_ACTION)
                     .setPackage(getContext().getPackageName())
-                    .putExtra(TERMUX_EXTRA_ID, id)
+                    .putExtra(TERMUX_EXTRA_ID, executionId)
                     .putExtra(TERMUX_EXTRA_TOKEN, token);
                 int mutableFlag = Build.VERSION.SDK_INT >= 31
                     ? PendingIntent.FLAG_MUTABLE : 0;
                 PendingIntent pendingIntent = PendingIntent.getBroadcast(
                     getContext(),
-                    id,
+                    requestCode,
                     resultIntent,
                     PendingIntent.FLAG_ONE_SHOT | mutableFlag
                 );
@@ -373,11 +404,11 @@ public class XposedStatusPlugin extends Plugin {
                 execution.call = call;
                 execution.token = token;
                 execution.handler = new Handler(Looper.getMainLooper());
-                termuxExecutions.put(id, execution);
-                startedId = id;
+                termuxExecutions.put(executionId, execution);
+                startedId = executionId;
                 startedExecution = execution;
                 execution.timeout = () -> {
-                    if (termuxExecutions.remove(id) != null) {
+                    if (termuxExecutions.remove(executionId) != null) {
                         call.reject("Termux command timed out after " + timeoutMs + " ms");
                     }
                 };

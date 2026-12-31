@@ -7,6 +7,7 @@ node_modules
 .DS_Store
 .hermes/
 plugins/**/android/build/
+plugins/capacitor-xposed/android/src/main/resources/META-INF/xposed/*.off
 
 # Secrets
 .env
