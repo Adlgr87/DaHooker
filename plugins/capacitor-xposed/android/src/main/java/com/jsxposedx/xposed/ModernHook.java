@@ -241,14 +241,14 @@ public class ModernHook extends XposedModule {
                 String lower = host.toLowerCase();
                 if (lower.matches(".*(analytics|telemetry|crashlytics|firebase|ads|"
                     + "tracking|metrics|collect|logging|amplitude|mixpanel|segment).*")) {
-                    throw new IOException("blocked by JsxposedX Web: " + host);
+                    throw new IOException("blocked by DaHooker: " + host);
                 }
                 return chain.proceed();
             });
     }
 
     private void showTip(final Activity activity) {
-        final String text = "JsxposedX Web · hooking activo";
+        final String text = "DaHooker · hooking activo";
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && Settings.canDrawOverlays(activity)) {

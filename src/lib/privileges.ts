@@ -35,6 +35,7 @@ export interface PrivilegesExecResult {
   exitCode: number;
   shell: PrivilegesShell;
   timedOut?: boolean;
+  cancelled?: boolean;
   truncated?: boolean;
   durationMs?: number;
 }
@@ -46,7 +47,9 @@ export interface PrivilegesPlugin {
     args?: string[];
     timeoutMs?: number;
     maxOutputBytes?: number;
+    operationId?: string;
   }): Promise<PrivilegesExecResult>;
+  cancelOperation(options: { operationId: string }): Promise<void>;
   requestShizukuPermission(): Promise<{
     granted: boolean;
     installed?: boolean;
@@ -67,6 +70,9 @@ const privilegesWeb: PrivilegesPlugin = {
     };
   },
   async exec() {
+    throw new Error('Privileges requires the native Android app (root or Shizuku).');
+  },
+  async cancelOperation() {
     throw new Error('Privileges requires the native Android app (root or Shizuku).');
   },
   async requestShizukuPermission() {

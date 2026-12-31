@@ -1,0 +1,143 @@
+package com.jsxposedx.privileges;
+
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.JSObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Native HTTP with request-id cancellation for LLM and MCP calls. */
+@CapacitorPlugin(name = "DaHookerHttp")
+public class DaHookerHttpPlugin extends Plugin {
+
+    private static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+    private final Set<String> cancelledRequests = ConcurrentHashMap.newKeySet();
+    private final Map<String, HttpURLConnection> activeRequests = new ConcurrentHashMap<>();
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+
+    @PluginMethod
+    public void request(PluginCall call) {
+        String requestId = call.getString("requestId", "");
+        String urlString = call.getString("url", "");
+        String method = call.getString("method", "GET");
+        if (!requestId.matches("[A-Za-z0-9_-]{1,128}") || urlString.isEmpty()) {
+            call.reject("requestId and url are required");
+            return;
+        }
+
+        executor.submit(() -> {
+            if (cancelledRequests.remove(requestId)) {
+                call.reject("Request cancelled", new IOException("Request cancelled"));
+                return;
+            }
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL(urlString);
+                if (!"https".equalsIgnoreCase(url.getProtocol()) && !"http".equalsIgnoreCase(url.getProtocol())) {
+                    throw new IOException("Only HTTP and HTTPS URLs are supported");
+                }
+                connection = (HttpURLConnection) url.openConnection();
+                activeRequests.put(requestId, connection);
+                connection.setRequestMethod(method.toUpperCase(java.util.Locale.ROOT));
+                connection.setConnectTimeout(boundedTimeout(call.getInt("connectTimeout", 30_000)));
+                connection.setReadTimeout(boundedTimeout(call.getInt("readTimeout", 60_000)));
+
+                JSObject headers = call.getObject("headers");
+                if (headers != null) {
+                    for (String key : headers.keys()) {
+                        connection.setRequestProperty(key, headers.getString(key));
+                    }
+                }
+
+                String body = call.getString("body");
+                if (body != null && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                    byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    connection.setDoOutput(true);
+                    connection.setFixedLengthStreamingMode(bytes.length);
+                    try (OutputStream output = connection.getOutputStream()) {
+                        output.write(bytes);
+                    }
+                }
+
+                int status = connection.getResponseCode();
+                JSObject responseHeaders = new JSObject();
+                for (Map.Entry<String, java.util.List<String>> entry : connection.getHeaderFields().entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        responseHeaders.put(entry.getKey(), android.text.TextUtils.join(", ", entry.getValue()));
+                    }
+                }
+
+                InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                byte[] responseBody = readBounded(stream);
+                JSObject result = new JSObject();
+                result.put("status", status);
+                result.put("headers", responseHeaders);
+                result.put("data", new String(responseBody, StandardCharsets.UTF_8));
+                call.resolve(result);
+            } catch (Exception error) {
+                String message = cancelledRequests.contains(requestId) ? "Request cancelled" : error.getMessage();
+                call.reject(message == null ? "HTTP request failed" : message, error);
+            } finally {
+                activeRequests.remove(requestId);
+                cancelledRequests.remove(requestId);
+                if (connection != null) connection.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        String requestId = call.getString("requestId", "");
+        if (requestId.isEmpty()) {
+            call.reject("requestId is required");
+            return;
+        }
+        cancelledRequests.add(requestId);
+        HttpURLConnection connection = activeRequests.remove(requestId);
+        if (connection != null) connection.disconnect();
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        for (HttpURLConnection connection : activeRequests.values()) {
+            connection.disconnect();
+        }
+        activeRequests.clear();
+        cancelledRequests.clear();
+        executor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    private static int boundedTimeout(int value) {
+        return Math.max(1_000, Math.min(600_000, value));
+    }
+
+    private static byte[] readBounded(InputStream stream) throws IOException {
+        if (stream == null) return new byte[0];
+        try (InputStream input = stream; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int read;
+            int total = 0;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > MAX_RESPONSE_BYTES) throw new IOException("HTTP response exceeded 16 MiB");
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        }
+    }
+}

@@ -194,13 +194,14 @@ function LlmSettings() {
     setLocalMessage(null);
     try {
       if (!xposed.isNative) throw new Error('Local runtime control requires the Android app.');
-      const commands = {
-        install: buildLocalInstallCommand(),
-        download: buildLocalDownloadCommand(modelUrl),
-        start: buildLocalStartCommand(modelUrl),
-        stop: buildLocalStopCommand(),
-      };
-      const result = await xposed.runInTermux(commands[action], {
+      const command = action === 'install'
+        ? buildLocalInstallCommand()
+        : action === 'download'
+          ? buildLocalDownloadCommand(modelUrl)
+          : action === 'start'
+            ? buildLocalStartCommand(modelUrl)
+            : buildLocalStopCommand();
+      const result = await xposed.runInTermux(command, {
         waitForResult: action !== 'start',
         timeoutMs: 600_000,
       });
@@ -782,8 +783,8 @@ function McpSettings() {
           <h3 className="font-medium">MCP connections</h3>
           <p className="text-sm text-muted-foreground">
             HTTP MCP servers are initialized when the AI agent runs, and their tools
-            require approval before execution. SSE and stdio configurations are stored
-            for export but are not executed by this build.
+            require approval before execution. SSE and stdio configurations stay
+            in private app state and are not executed or included in the public manifest.
           </p>
         </div>
         <Badge variant="secondary">{state.mcpServers.length} server(s)</Badge>

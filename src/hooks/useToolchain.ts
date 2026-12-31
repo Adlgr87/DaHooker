@@ -1,20 +1,44 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { usePrivileges } from '@/hooks/usePrivileges';
 import { useXposed } from '@/hooks/useXposed';
 import { TOOLS, type ToolDefinition, type ToolStatus } from '@/lib/toolchain';
+import type { PrivilegesExecResult } from '@/lib/privileges';
+import type { TermuxResult } from '@/lib/xposed';
+
+function formatPrivilegedResult(result: PrivilegesExecResult | null): string {
+  if (!result) return 'Command could not run.';
+  const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+  return [
+    `ok=${result.ok} exit=${result.exitCode} timedOut=${result.timedOut ?? false} cancelled=${result.cancelled ?? false}`,
+    output || (result.ok ? 'Command finished (no output).' : 'Command failed (no output).'),
+    result.truncated ? '[output truncated]' : '',
+  ].filter(Boolean).join('\n');
+}
+
+function formatTermuxResult(result: TermuxResult | null): string {
+  if (!result) return 'Could not reach Termux. Install Termux + Termux:Tasker from F-Droid.';
+  if (result.queued) return 'Command queued in Termux.';
+  const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+  return [
+    `ok=${(result.exitCode ?? -1) === 0} exit=${result.exitCode ?? 'unknown'}`,
+    output || ((result.exitCode ?? -1) === 0 ? 'Command finished (no output).' : 'Command failed (no output).'),
+    result.stdoutTruncated ? '[stdout truncated]' : '',
+    result.stderrTruncated ? '[stderr truncated]' : '',
+  ].filter(Boolean).join('\n');
+}
 
 /**
  * Real device-toolchain verification and installation.
  *
- * `verifyAll()` runs each tool's `check` command through the privileged shell
- * (Shizuku → root → normal). Termux tools are verified by looking for their
- * binary inside the Termux prefix (needs root/Shizuku to read the prefix).
- * `install()` runs the tool's install command, or queues it inside Termux.
+ * Device checks run through Shizuku → root → normal. Termux checks and
+ * installs run inside Termux so its private prefix and PATH are respected.
  */
 export function useToolchain() {
   const privileges = usePrivileges();
   const xposed = useXposed();
+  const { exec, isNative } = privileges;
+  const { runInTermux } = xposed;
   const [statuses, setStatuses] = useState<Record<string, ToolStatus>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [output, setOutput] = useState<Record<string, string>>({});
@@ -22,17 +46,27 @@ export function useToolchain() {
 
   const runCheck = useCallback(
     async (tool: ToolDefinition): Promise<boolean> => {
-      const result = await privileges.exec('sh', ['-c', tool.check]);
+      if (!isNative) return false;
+      if (tool.target === 'termux') {
+        const result = await runInTermux(tool.check, { waitForResult: true, timeoutMs: 15_000 });
+        return Boolean(
+          result
+          && !result.queued
+          && result.exitCode === 0
+          && (result.stdout?.trim() || result.stderr?.trim()),
+        );
+      }
+      const result = await exec('sh', ['-c', tool.check]);
       if (!result) return false;
       return result.exitCode === 0 && (result.stdout.trim().length > 0 || result.stderr.trim().length > 0);
     },
-    [privileges],
+    [exec, isNative, runInTermux],
   );
 
   const verifyOne = useCallback(
     async (tool: ToolDefinition): Promise<ToolStatus> => {
       setStatuses((prev) => ({ ...prev, [tool.id]: 'checking' }));
-      if (!privileges.isNative) {
+      if (!isNative) {
         setStatuses((prev) => ({ ...prev, [tool.id]: 'unknown' }));
         return 'unknown';
       }
@@ -41,7 +75,7 @@ export function useToolchain() {
       setStatuses((prev) => ({ ...prev, [tool.id]: status }));
       return status;
     },
-    [privileges.isNative, runCheck],
+    [isNative, runCheck],
   );
 
   const verifyAll = useCallback(async () => {
@@ -57,29 +91,30 @@ export function useToolchain() {
     }
   }, [verifyOne]);
 
+  useEffect(() => {
+    if (isNative) void verifyAll();
+  }, [isNative, verifyAll]);
+
   const install = useCallback(
-    async (tool: ToolDefinition) => {
+    async (tool: ToolDefinition, options: { signal?: AbortSignal } = {}) => {
       setBusyId(tool.id);
       try {
+        let message: string;
         if (tool.target === 'termux') {
-          const result = await xposed.runInTermux(tool.install, {
+          const result = await runInTermux(tool.install, {
             waitForResult: true,
             timeoutMs: 600_000,
+            signal: options.signal,
           });
-          const message = result
-            ? result.queued
-              ? `Queued in Termux: ${tool.install}`
-              : `exit=${result.exitCode ?? 'unknown'}\n${[result.stdout, result.stderr].filter(Boolean).join('\n').trim() || 'Command finished (no output).'}`
-            : 'Could not reach Termux. Install Termux + Termux:Tasker from F-Droid.';
-          setOutput((prev) => ({ ...prev, [tool.id]: message }));
-          await verifyOne(tool);
-          return message;
+          message = formatTermuxResult(result);
+        } else {
+          const result = await exec('sh', ['-c', tool.install], {
+            timeoutMs: 600_000,
+            maxOutputBytes: 2 * 1024 * 1024,
+            signal: options.signal,
+          });
+          message = formatPrivilegedResult(result);
         }
-        const result = await privileges.exec('sh', ['-c', tool.install], {
-          timeoutMs: 600_000,
-          maxOutputBytes: 2 * 1024 * 1024,
-        });
-        const message = result?.stdout || result?.stderr || 'Command finished (no output).';
         setOutput((prev) => ({ ...prev, [tool.id]: message }));
         await verifyOne(tool);
         return message;
@@ -87,7 +122,7 @@ export function useToolchain() {
         setBusyId(null);
       }
     },
-    [privileges, xposed, verifyOne],
+    [runInTermux, exec, verifyOne],
   );
 
   return {

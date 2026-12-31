@@ -245,17 +245,21 @@ function AiReverse() {
         signal: controller.signal,
         mcpServers: state.mcpServers,
         requestApproval,
-        execPrivileged: async (command) => {
-          const result = await privileges.exec('sh', ['-c', command]);
+        execPrivileged: async (command, options) => {
+          const result = await privileges.exec('sh', ['-c', command], { signal: options?.signal });
           if (!result) return 'Command could not run on this device.';
-          return `shell: ${result.shell}\nexit: ${result.exitCode}\ntimedOut: ${result.timedOut ?? false}\ntruncated: ${result.truncated ?? false}\n\n${result.stdout}${result.stderr}`;
+          return `shell: ${result.shell}\nexit: ${result.exitCode}\ntimedOut: ${result.timedOut ?? false}\ncancelled: ${result.cancelled ?? false}\ntruncated: ${result.truncated ?? false}\n\n${result.stdout}${result.stderr}`;
         },
-        runTermux: async (command) => {
-          const result = await xposed.runInTermux(command);
+        runTermux: async (command, options) => {
+          const result = await xposed.runInTermux(command, { signal: options?.signal });
           if (!result) return 'Could not reach Termux.';
           if (result.queued) return `Queued in Termux: ${command}`;
           const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
-          return `exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`;
+          const truncation = [
+            result.stdoutTruncated ? '[stdout truncated]' : '',
+            result.stderrTruncated ? '[stderr truncated]' : '',
+          ].filter(Boolean).join(' ');
+          return [`exit=${result.exitCode ?? 'unknown'}`, output, truncation].filter(Boolean).join('\n');
         },
         checkToolchain: async () => {
           const statuses = await toolchain.verifyAll();
@@ -263,10 +267,10 @@ function AiReverse() {
             (tool) => `${tool.name}: ${statuses[tool.id] ?? 'unknown'}`,
           ).join('\n');
         },
-        installTool: async (id) => {
+        installTool: async (id, options) => {
           const tool = getTool(id);
           if (!tool) return `Unknown tool: ${id}`;
-          return toolchain.install(tool);
+          return toolchain.install(tool, { signal: options?.signal });
         },
         xposedStatus: async () => {
           const current = await xposed.refresh();
@@ -284,26 +288,26 @@ function AiReverse() {
             ? `Hook ${hook} toggled. Force-stop and reopen the app to reload it.`
             : 'Could not save the hook configuration.';
         },
-        fridaControl: async (action) => {
+        fridaControl: async (action, options) => {
           if (action === 'start') {
             const result = await privileges.exec('sh', [
               '-c',
               'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
-            ]);
+            ], { signal: options?.signal });
             return result?.stdout || result?.stderr || 'start requested';
           }
           if (action === 'stop') {
-            const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true']);
+            const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true'], { signal: options?.signal });
             return result?.stdout || 'stop requested';
           }
           const result = await privileges.exec('sh', [
             '-c',
             'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
-          ]);
+          ], { signal: options?.signal });
           return result?.stdout || 'status unavailable';
         },
-        analyzeSo: async (soPath) => {
-          const result = await privileges.exec('sh', ['-c', buildSoScript(soPath)]);
+        analyzeSo: async (soPath, options) => {
+          const result = await privileges.exec('sh', ['-c', buildSoScript(soPath)], { signal: options?.signal });
           if (!result) return 'No se pudo analizar la librería en este dispositivo.';
           const parsed = parseSoOutput(result.stdout + result.stderr);
           return [

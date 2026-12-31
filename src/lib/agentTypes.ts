@@ -4,8 +4,8 @@
  * - Skills: agent skills stored as text in the most common formats
  *   (plain text, markdown, YAML, JSON) or imported from JSON/URL.
  * - MCP: Model Context Protocol client configuration. This build executes
- *   Streamable HTTP servers; stdio/SSE definitions can be stored for export.
- *   The public manifest is redacted and does not expose an MCP server.
+ *   Streamable HTTP servers; stdio/SSE definitions are kept only in private
+ *   app state. The public manifest is redacted and is not a configuration backup.
  * - LLM: bring-your-own-key (BYOK) configuration for any provider.
  */
 
@@ -192,11 +192,7 @@ function publicServerUrl(value?: string): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    url.username = '';
-    url.password = '';
-    url.search = '';
-    url.hash = '';
-    return url.toString();
+    return `${url.protocol}//${url.host}`;
   } catch {
     return null;
   }

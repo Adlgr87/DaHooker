@@ -18,9 +18,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -39,8 +43,15 @@ public class PrivilegesPlugin extends Plugin {
     private static final int DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
     private static final int MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
+    private static final class ActiveExecution {
+        Process process;
+        String shell;
+        volatile boolean cancelled;
+        boolean terminating;
+    }
+
     private PluginCall pendingPermissionCall;
-    private Boolean cachedRoot;
+    private final Map<String, ActiveExecution> activeExecutions = new ConcurrentHashMap<>();
 
     private final Shizuku.OnRequestPermissionResultListener permissionListener =
         (requestCode, grantResult) -> {
@@ -72,7 +83,15 @@ public class PrivilegesPlugin extends Plugin {
         } catch (Throwable ignored) {
             // Nothing to clean up on older clients.
         }
-        pendingPermissionCall = null;
+        if (pendingPermissionCall != null) {
+            pendingPermissionCall.reject("DaHooker closed before Shizuku permission returned");
+            pendingPermissionCall = null;
+        }
+        for (ActiveExecution execution : activeExecutions.values()) {
+            execution.cancelled = true;
+            terminateExecution(execution);
+        }
+        activeExecutions.clear();
         super.handleOnDestroy();
     }
 
@@ -107,6 +126,7 @@ public class PrivilegesPlugin extends Plugin {
             16 * 1024,
             MAX_OUTPUT_BYTES
         );
+        String operationId = call.getString("operationId");
 
         if (command == null || command.trim().isEmpty()) {
             call.reject("command is required");
@@ -127,10 +147,23 @@ public class PrivilegesPlugin extends Plugin {
             argList.add(value);
         }
 
+        ActiveExecution execution = new ActiveExecution();
+        if (operationId != null && !operationId.isEmpty()) {
+            if (!operationId.matches("[A-Za-z0-9_-]{1,128}")) {
+                call.reject("Invalid operationId");
+                return;
+            }
+            activeExecutions.put(operationId, execution);
+        }
+
         new Thread(() -> {
             long started = System.nanoTime();
             Process process = null;
             try {
+                if (execution.cancelled) {
+                    call.reject("Command cancelled", new IOException("Command cancelled"));
+                    return;
+                }
                 String shell;
                 if (isShizukuRunning() && shizukuPermissionGranted()) {
                     process = startShizukuProcess(buildCommandArray(command, argList));
@@ -142,6 +175,9 @@ public class PrivilegesPlugin extends Plugin {
                     process = new ProcessBuilder(buildCommandArray(command, argList)).start();
                     shell = "normal";
                 }
+                execution.process = process;
+                execution.shell = shell;
+                if (execution.cancelled) terminateExecution(execution);
                 process.getOutputStream().close();
 
                 StreamReader stdout = new StreamReader(process.getInputStream(), maxOutputBytes);
@@ -152,32 +188,47 @@ public class PrivilegesPlugin extends Plugin {
                 stderrThread.start();
 
                 boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-                if (!finished) {
-                    process.destroyForcibly();
-                    process.waitFor(2, TimeUnit.SECONDS);
-                }
+                if (!finished) terminateExecution(execution);
+                process.waitFor(2, TimeUnit.SECONDS);
                 stdoutThread.join(2_000);
                 stderrThread.join(2_000);
 
                 long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                 JSObject result = new JSObject();
-                result.put("ok", finished && process.exitValue() == 0);
+                result.put("ok", finished && !execution.cancelled && process.exitValue() == 0);
                 result.put("stdout", stdout.getText());
                 result.put("stderr", stderr.getText());
                 result.put("exitCode", finished ? process.exitValue() : -1);
                 result.put("shell", shell);
-                result.put("timedOut", !finished);
+                result.put("timedOut", !finished && !execution.cancelled);
+                result.put("cancelled", execution.cancelled);
                 result.put("truncated", stdout.truncated || stderr.truncated);
                 result.put("durationMs", durationMs);
                 call.resolve(result);
             } catch (Exception e) {
-                call.reject("Execution failed: " + e.getMessage(), e);
-            } finally {
-                if (process != null && process.isAlive()) {
-                    process.destroyForcibly();
+                if (execution.cancelled) {
+                    call.reject("Command cancelled", e);
+                } else {
+                    call.reject("Execution failed: " + e.getMessage(), e);
                 }
+            } finally {
+                if (process != null && process.isAlive()) terminateExecution(execution);
+                if (operationId != null && !operationId.isEmpty()) activeExecutions.remove(operationId);
             }
         }, "DaHooker-exec").start();
+    }
+
+    @PluginMethod
+    public void cancelOperation(PluginCall call) {
+        String operationId = call.getString("operationId", "");
+        ActiveExecution execution = activeExecutions.get(operationId);
+        if (execution == null) {
+            call.reject("Unknown operationId");
+            return;
+        }
+        execution.cancelled = true;
+        terminateExecution(execution);
+        call.resolve();
     }
 
     @PluginMethod
@@ -206,7 +257,8 @@ public class PrivilegesPlugin extends Plugin {
             return;
         }
         if (pendingPermissionCall != null) {
-            pendingPermissionCall.reject("A Shizuku permission request is already pending");
+            call.reject("A Shizuku permission request is already pending");
+            return;
         }
         pendingPermissionCall = call;
         try {
@@ -275,6 +327,70 @@ public class PrivilegesPlugin extends Plugin {
         return "'" + value.replace("'", "'\\''") + "'";
     }
 
+    private static void terminateExecution(ActiveExecution execution) {
+        Process process = execution.process;
+        if (process == null) return;
+        synchronized (execution) {
+            if (execution.terminating) return;
+            execution.terminating = true;
+        }
+        int pid = processPid(process);
+        if (pid > 0 && execution.shell != null) {
+            Process killer = null;
+            try {
+                String script = killTreeScript(pid);
+                if ("root".equals(execution.shell)) {
+                    killer = new ProcessBuilder("su", "-c", script).redirectErrorStream(true).start();
+                } else if ("shizuku".equals(execution.shell)) {
+                    killer = startShizukuProcess(new String[] { "/system/bin/sh", "-c", script });
+                } else {
+                    killer = new ProcessBuilder("/system/bin/sh", "-c", script).redirectErrorStream(true).start();
+                }
+                killer.getOutputStream().close();
+                if (!killer.waitFor(3, TimeUnit.SECONDS)) {
+                    killer.destroyForcibly();
+                }
+            } catch (Exception ignored) {
+                // Fall back to destroying the direct child below.
+            } finally {
+                if (killer != null && killer.isAlive()) killer.destroyForcibly();
+            }
+        }
+        if (process.isAlive()) process.destroyForcibly();
+    }
+
+    private static int processPid(Process process) {
+        try {
+            Field field = process.getClass().getDeclaredField("pid");
+            field.setAccessible(true);
+            return field.getInt(process);
+        } catch (Exception ignored) {
+            try {
+                Method method = process.getClass().getMethod("pid");
+                Object value = method.invoke(process);
+                return value instanceof Integer ? (Integer) value : -1;
+            } catch (Exception ignoredAgain) {
+                return -1;
+            }
+        }
+    }
+
+    private static String killTreeScript(int pid) {
+        return "kill_tree() { "
+            + "parent=\"$1\"; "
+            + "for stat in /proc/[0-9]*/stat; do "
+            + "[ -r \"$stat\" ] || continue; "
+            + "rest=${stat##*) }; "
+            + "set -- $rest; "
+            + "[ \"$2\" = \"$parent\" ] || continue; "
+            + "child=${stat#/proc/}; child=${child%/stat}; "
+            + "kill_tree \"$child\"; "
+            + "done; "
+            + "kill -TERM \"$parent\" 2>/dev/null || true; "
+            + "kill -KILL \"$parent\" 2>/dev/null || true; "
+            + "}; kill_tree " + pid;
+    }
+
     private static final class StreamReader implements Runnable {
         private final InputStream stream;
         private final int maxBytes;
@@ -318,46 +434,26 @@ public class PrivilegesPlugin extends Plugin {
     }
 
     private boolean isRooted() {
-        if (cachedRoot != null) return cachedRoot;
-        String[] paths = {
-            "/system/bin/su",
-            "/system/xbin/su",
-            "/sbin/su",
-            "/system/sd/xbin/su",
-            "/vendor/bin/su",
-            "/su/bin/su",
-        };
-        boolean candidate = false;
-        for (String path : paths) {
-            if (new java.io.File(path).exists()) {
-                candidate = true;
-                break;
-            }
-        }
-        if (!candidate) {
-            cachedRoot = false;
-            return false;
-        }
         try {
             Process process = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
             process.getOutputStream().close();
             boolean finished = process.waitFor(5, TimeUnit.SECONDS);
             if (!finished) {
-                process.destroyForcibly();
-                cachedRoot = false;
+                ActiveExecution execution = new ActiveExecution();
+                execution.process = process;
+                execution.shell = "root";
+                terminateExecution(execution);
                 return false;
             }
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
             byte[] chunk = new byte[1024];
             int read;
-            while ((read = process.getInputStream().read(chunk)) != -1) {
-                output.write(chunk, 0, read);
+            while ((read = process.getInputStream().read(chunk)) != -1 && output.size() < 8192) {
+                output.write(chunk, 0, Math.min(read, 8192 - output.size()));
             }
             String text = new String(output.toByteArray(), StandardCharsets.UTF_8);
-            cachedRoot = process.exitValue() == 0 && text.contains("uid=0");
-            return cachedRoot;
+            return process.exitValue() == 0 && text.contains("uid=0");
         } catch (Exception e) {
-            cachedRoot = false;
             return false;
         }
     }
