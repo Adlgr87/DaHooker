@@ -147,19 +147,18 @@ npm run android:apk
 
 ## Verification status
 
-The current branch passes the automated gate: TypeScript, ESLint, Vitest (6 files, 17 tests: the original 15/15 plus two regression tests), and the production web build. Android packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing. Production dependency audit, Gitleaks, and the Semgrep security audit are clean.
+The current branch passes the automated gate: TypeScript, ESLint, Vitest (6 files, 17 tests), and the production web build. Android debug packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing. The default legacy Xposed release variant also builds with R8; release APKs are unsigned because this repository does not contain a release keystore, while the debug APK is signed with the local Android debug key.
 
-Both Android release variants build successfully with R8. Release APKs are unsigned because this repository does not contain a release keystore; the debug APK is signed with the local Android debug key.
+Runtime smoke coverage was repeated on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project, and Settings rendered without an app crash; the Project AI tab was opened and left without a stale approval dialog. Screenshots, DOM evidence, logcat, and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
 
-Runtime smoke coverage completed on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project, and Settings rendered without an app crash; screenshots, DOM evidence, logcat, and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
+Production dependency audit and Gitleaks are clean. A broad `semgrep --config auto` scan is not clean: it reports existing patterns such as console format strings, the exported launcher activity, `ProcessBuilder` call sites, and path helpers; those findings are not treated as a passing release gate.
 
-A known non-fatal Capacitor SystemBars message was observed in an earlier WebView 124 smoke: `Error injecting safe area CSS: TypeError: Cannot read properties of null (reading 'style')`. It occurs while insets are injected before `document.documentElement` exists and did not prevent any route from loading.
-
-PR #3 is merged and restored the Android build/audit baseline. This follow-up contains the subsequent Cubic re-review fixes and the verified runtime/build status above. PR #2 remains open until the owner confirms that the merged work supersedes it.
+PR #4 is merged. This follow-up addresses the remaining Cubic review findings, including cancellation state, history/tool-context bounds, MCP cleanup, native request/process handling, local-model failure cleanup, and URL redaction. PR #2 remains open until the owner confirms that the merged work supersedes it.
 
 ## Limitations
 
 - Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. The AVD smoke does not substitute for those device-specific checks.
+- The libxposed API 102 release variant was not rebuilt in this follow-up and remains **NO MEDIDO**; the default legacy variant was built with R8.
 - MCP SSE/stdio transports are configuration-only in this build.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
 - The community repository tab is a placeholder for external registries.

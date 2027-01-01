@@ -42,7 +42,10 @@ public class DaHookerHttpPlugin extends Plugin {
             return;
         }
 
-        knownRequests.add(requestId);
+        if (!knownRequests.add(requestId)) {
+            call.reject("A request with this requestId is already active");
+            return;
+        }
         executor.submit(() -> {
             HttpURLConnection connection = null;
             try {

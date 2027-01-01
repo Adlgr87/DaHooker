@@ -34,10 +34,19 @@ export function publicServerUrl(value?: string): string | null {
  * credential-bearing suffix behind.
  */
 export function redactManifestText(value: string): string {
-  return value.replace(/\b[a-z][a-z0-9+.-]*:(?:\/\/)?[^\s<>]+/gi, (match) => {
-    const trailing = match.match(/["')\]}.,;!?]+$/)?.[0] ?? '';
-    const raw = trailing ? match.slice(0, -trailing.length) : match;
-    return `${publicServerUrl(raw) ?? '[redacted-url]'}${trailing}`;
+  return value.replace(/\b[a-z][a-z0-9+.-]*:(?:\/\/)?[^\r\n<>"'`|]*/gi, (match) => {
+    const trailing = match.match(/[)\]}.,;!?]+$/)?.[0] ?? '';
+    const candidate = trailing ? match.slice(0, -trailing.length) : match;
+    const whitespace = candidate.search(/\s/);
+    if (whitespace >= 0) {
+      const head = candidate.slice(0, whitespace);
+      const tail = candidate.slice(whitespace);
+      const continuesUrl = /[?#@=]/.test(tail) || /\b[a-z][a-z0-9+.-]*:/i.test(tail);
+      if (!continuesUrl) {
+        return `${publicServerUrl(head) ?? '[redacted-url]'}${tail}${trailing}`;
+      }
+    }
+    return `${publicServerUrl(candidate) ?? '[redacted-url]'}${trailing}`;
   });
 }
 

@@ -209,6 +209,9 @@ const MAX_SYSTEM_CHARS = 8_000;
 const MAX_TOTAL_CONTEXT_CHARS = 64_000;
 const LOCAL_CONTEXT_CHARS = 6_000;
 const MAX_TOOL_CALLS_PER_ROUND = 16;
+const MAX_TOTAL_TOOL_DEFINITIONS = 64;
+const MAX_TOTAL_TOOL_PAYLOAD_CHARS = 32_000;
+const MAX_LOCAL_TOOL_PAYLOAD_CHARS = 6_000;
 
 function asToolArgs(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -262,6 +265,106 @@ function truncateToolOutput(output: string, maxChars: number): string {
   return `${output.slice(0, maxChars)}\n\n[output truncated at ${maxChars} characters]`;
 }
 
+function isOpenAIToolCall(value: unknown): value is OpenAIToolCall {
+  return typeof value === 'object' && value !== null
+    && 'id' in value && typeof value.id === 'string'
+    && 'function' in value && typeof value.function === 'object' && value.function !== null;
+}
+
+function openAIToolCalls(message: Record<string, unknown>): OpenAIToolCall[] {
+  return Array.isArray(message.tool_calls) ? message.tool_calls.filter(isOpenAIToolCall) : [];
+}
+
+function shrinkLongestOpenAIContent(messages: Array<Record<string, unknown>>): boolean {
+  let target = -1;
+  let longest = 0;
+  for (let index = 0; index < messages.length; index += 1) {
+    const content = messages[index].content;
+    if (typeof content === 'string' && content.length > longest) {
+      longest = content.length;
+      target = index;
+    }
+  }
+  if (target < 0 || longest === 0) return false;
+  const message = messages[target];
+  messages[target] = {
+    ...message,
+    content: (message.content as string).slice(0, Math.floor(longest / 2)),
+  };
+  return true;
+}
+
+function compactOpenAIGroup(
+  group: Array<Record<string, unknown>>,
+  budget: number,
+): Array<Record<string, unknown>> {
+  const compact = group.map((message) => {
+    const next = { ...message };
+    if (typeof next.content === 'string') next.content = next.content.slice(0, 512);
+    const calls = openAIToolCalls(next);
+    if (calls.length > 0) {
+      next.tool_calls = calls.map((call) => ({
+        ...call,
+        function: { ...call.function, arguments: '{}' },
+      }));
+    }
+    return next;
+  });
+  if (JSON.stringify(compact).length <= budget) return compact;
+
+  let toolAssistantIndex = -1;
+  for (let index = compact.length - 1; index >= 0; index -= 1) {
+    if (compact[index].role === 'assistant' && openAIToolCalls(compact[index]).length > 0) {
+      toolAssistantIndex = index;
+      break;
+    }
+  }
+
+  if (toolAssistantIndex >= 0) {
+    const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user', content: '' };
+    const assistant = compact[toolAssistantIndex];
+    const allCalls = openAIToolCalls(assistant);
+    const allTools = compact.slice(toolAssistantIndex + 1).filter((message) => message.role === 'tool');
+    let calls = allCalls;
+    const buildExchange = () => {
+      const ids = new Set(calls.map((call) => call.id));
+      return [
+        user,
+        { ...assistant, tool_calls: calls },
+        ...allTools.filter((message) => typeof message.tool_call_id === 'string' && ids.has(message.tool_call_id)),
+      ];
+    };
+    let selected = buildExchange();
+    while (JSON.stringify(selected).length > budget && calls.length > 1) {
+      calls = calls.slice(-1);
+      selected = buildExchange();
+    }
+    while (JSON.stringify(selected).length > budget && shrinkLongestOpenAIContent(selected)) {
+      // Reduce free-form text while preserving tool-call ids and message roles.
+    }
+    if (JSON.stringify(selected).length > budget && calls.length === 1) {
+      const call = calls[0];
+      const id = call.id.slice(0, 64);
+      selected = selected.map((message) => {
+        if (message.role === 'assistant') return { ...message, tool_calls: [{ ...call, id }] };
+        if (message.role === 'tool' && message.tool_call_id === call.id) {
+          return { ...message, tool_call_id: id };
+        }
+        return message;
+      });
+    }
+    return selected;
+  }
+
+  const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user', content: '' };
+  const assistant = [...compact].reverse().find((message) => message.role === 'assistant');
+  const selected = assistant ? [user, assistant] : [user];
+  while (JSON.stringify(selected).length > budget && shrinkLongestOpenAIContent(selected)) {
+    // Keep the latest user/assistant text within the remaining budget.
+  }
+  return JSON.stringify(selected).length > budget ? selected.slice(0, 1) : selected;
+}
+
 function fitOpenAIHistory(history: Array<Record<string, unknown>>, budget: number): Array<Record<string, unknown>> {
   const system = history[0]?.role === 'system' ? [history[0]] : [];
   const rest = history.slice(system.length);
@@ -291,42 +394,207 @@ function fitOpenAIHistory(history: Array<Record<string, unknown>>, budget: numbe
       remaining -= size;
       continue;
     }
-    const user = group[0];
-    const content = typeof user.content === 'string' ? user.content : JSON.stringify(user.content ?? '');
-    if (remaining > 0) selected.unshift({ ...user, content: content.slice(0, remaining) });
+    selected.unshift(...compactOpenAIGroup(group, Math.max(0, remaining)));
     break;
   }
   return [...system, ...selected];
 }
 
-function fitAnthropicConversation(
-  conversation: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }>,
+type AnthropicConversationMessage = { role: 'user' | 'assistant'; content: string | unknown[] };
+
+function isAnthropicBlock(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasAnthropicToolUse(message: AnthropicConversationMessage): boolean {
+  return message.role === 'assistant' && Array.isArray(message.content)
+    && message.content.some((block) => isAnthropicBlock(block) && block.type === 'tool_use');
+}
+
+function isAnthropicToolResult(message: AnthropicConversationMessage): boolean {
+  return message.role === 'user' && Array.isArray(message.content)
+    && message.content.some((block) => isAnthropicBlock(block) && block.type === 'tool_result');
+}
+
+function compactAnthropicMessage(message: AnthropicConversationMessage): AnthropicConversationMessage {
+  if (typeof message.content === 'string') {
+    return { ...message, content: message.content.slice(0, 512) };
+  }
+  return {
+    ...message,
+    content: message.content.map((block) => {
+      if (!isAnthropicBlock(block)) return block;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        return { ...block, text: block.text.slice(0, 512) };
+      }
+      if (block.type === 'tool_use') return { ...block, input: {} };
+      if (block.type === 'tool_result' && typeof block.content === 'string') {
+        return { ...block, content: block.content.slice(0, 512) };
+      }
+      return block;
+    }),
+  };
+}
+
+function shrinkLongestAnthropicContent(messages: AnthropicConversationMessage[]): boolean {
+  let targetMessage = -1;
+  let targetBlock = -1;
+  let longest = 0;
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+    const message = messages[messageIndex];
+    if (typeof message.content === 'string') {
+      if (message.content.length > longest) {
+        longest = message.content.length;
+        targetMessage = messageIndex;
+        targetBlock = -1;
+      }
+      continue;
+    }
+    for (let blockIndex = 0; blockIndex < message.content.length; blockIndex += 1) {
+      const block = message.content[blockIndex];
+      if (!isAnthropicBlock(block)) continue;
+      const text = block.type === 'text' && typeof block.text === 'string'
+        ? block.text
+        : block.type === 'tool_result' && typeof block.content === 'string'
+          ? block.content
+          : null;
+      if (text && text.length > longest) {
+        longest = text.length;
+        targetMessage = messageIndex;
+        targetBlock = blockIndex;
+      }
+    }
+  }
+  if (targetMessage < 0 || longest === 0) return false;
+  const message = messages[targetMessage];
+  if (targetBlock < 0 || typeof message.content === 'string') {
+    messages[targetMessage] = {
+      ...message,
+      content: (message.content as string).slice(0, Math.floor(longest / 2)),
+    };
+    return true;
+  }
+  messages[targetMessage] = {
+    ...message,
+    content: message.content.map((block, index) => {
+      if (index !== targetBlock || !isAnthropicBlock(block)) return block;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        return { ...block, text: block.text.slice(0, Math.floor(longest / 2)) };
+      }
+      if (block.type === 'tool_result' && typeof block.content === 'string') {
+        return { ...block, content: block.content.slice(0, Math.floor(longest / 2)) };
+      }
+      return block;
+    }),
+  };
+  return true;
+}
+
+function compactAnthropicGroup(
+  group: AnthropicConversationMessage[],
   budget: number,
-): Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> {
-  const groups: Array<Array<{ role: 'user' | 'assistant'; content: string | unknown[] }>> = [];
+): AnthropicConversationMessage[] {
+  const compact = group.map(compactAnthropicMessage);
+  if (JSON.stringify(compact).length <= budget) return compact;
+
+  let toolAssistantIndex = -1;
+  for (let index = compact.length - 1; index >= 0; index -= 1) {
+    if (hasAnthropicToolUse(compact[index])) {
+      toolAssistantIndex = index;
+      break;
+    }
+  }
+  if (toolAssistantIndex >= 0) {
+    const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user' as const, content: '' };
+    const assistant = compact[toolAssistantIndex];
+    const toolResult = compact.slice(toolAssistantIndex + 1).find(isAnthropicToolResult);
+    if (!assistant.content || !Array.isArray(assistant.content) || !toolResult || !Array.isArray(toolResult.content)) {
+      return [user];
+    }
+    let uses = assistant.content.filter((block) => isAnthropicBlock(block) && block.type === 'tool_use');
+    const results = toolResult.content.filter((block) => isAnthropicBlock(block) && block.type === 'tool_result');
+    const buildExchange = (): AnthropicConversationMessage[] => {
+      const ids = new Set(uses.map((block) => isAnthropicBlock(block) ? block.id : null));
+      return [
+        user,
+        { ...assistant, content: uses },
+        { ...toolResult, content: results.filter((block) => isAnthropicBlock(block) && ids.has(block.tool_use_id)) },
+      ];
+    };
+    let selected = buildExchange();
+    while (JSON.stringify(selected).length > budget && uses.length > 1) {
+      uses = uses.slice(-1);
+      selected = buildExchange();
+    }
+    while (JSON.stringify(selected).length > budget && shrinkLongestAnthropicContent(selected)) {
+      // Preserve tool_use/tool_result ids while reducing their text payloads.
+    }
+    if (JSON.stringify(selected).length > budget && uses.length === 1 && isAnthropicBlock(uses[0])) {
+      const use = uses[0];
+      const id = typeof use.id === 'string' ? use.id.slice(0, 64) : '';
+      selected = selected.map((message) => {
+        if (message.role === 'assistant' && Array.isArray(message.content)) {
+          return { ...message, content: message.content.map((block) => isAnthropicBlock(block) && block.type === 'tool_use' ? { ...block, id } : block) };
+        }
+        if (message.role === 'user' && Array.isArray(message.content)) {
+          return { ...message, content: message.content.map((block) => isAnthropicBlock(block) && block.type === 'tool_result' ? { ...block, tool_use_id: id } : block) };
+        }
+        return message;
+      });
+    }
+    return selected;
+  }
+
+  const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user' as const, content: '' };
+  const assistant = [...compact].reverse().find((message) => message.role === 'assistant');
+  const selected = assistant ? [user, assistant] : [user];
+  while (JSON.stringify(selected).length > budget && shrinkLongestAnthropicContent(selected)) {
+    // Keep the latest user/assistant text within the remaining budget.
+  }
+  return JSON.stringify(selected).length > budget ? [user] : selected;
+}
+
+function fitAnthropicConversation(
+  conversation: AnthropicConversationMessage[],
+  budget: number,
+): AnthropicConversationMessage[] {
+  const groups: AnthropicConversationMessage[][] = [];
   for (let index = 0; index < conversation.length;) {
     const item = conversation[index];
-    const hasToolUse = item.role === 'assistant'
-      && Array.isArray(item.content)
-      && item.content.some((block) => typeof block === 'object' && block !== null && 'type' in block && block.type === 'tool_use');
-    if (hasToolUse && index + 1 < conversation.length && conversation[index + 1].role === 'user') {
-      groups.push([item, conversation[index + 1]]);
-      index += 2;
-    } else {
+    if (isAnthropicToolResult(item)) {
       groups.push([item]);
       index += 1;
+      continue;
     }
+    const group = [item];
+    index += 1;
+    while (index < conversation.length && conversation[index].role === 'assistant') {
+      const assistant = conversation[index];
+      group.push(assistant);
+      index += 1;
+      if (hasAnthropicToolUse(assistant) && index < conversation.length && isAnthropicToolResult(conversation[index])) {
+        group.push(conversation[index]);
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    groups.push(group);
   }
 
   let remaining = budget;
-  const selected: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> = [];
+  const selected: AnthropicConversationMessage[] = [];
   for (let index = groups.length - 1; index >= 0; index -= 1) {
-    const size = JSON.stringify(groups[index]).length;
-    if (size > remaining) break;
-    selected.unshift(...groups[index]);
-    remaining -= size;
+    const group = groups[index];
+    const size = JSON.stringify(group).length;
+    if (size <= remaining) {
+      selected.unshift(...group);
+      remaining -= size;
+      continue;
+    }
+    selected.unshift(...compactAnthropicGroup(group, Math.max(0, remaining)));
+    break;
   }
-  while (selected.length > 0 && selected[0].role !== 'user') selected.shift();
   return selected;
 }
 
@@ -349,9 +617,21 @@ function safeToolPart(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'tool';
 }
 
+function assertToolDefinitions(definitions: AgentTool[], provider: LLMConfig['provider']): void {
+  if (definitions.length > MAX_TOTAL_TOOL_DEFINITIONS) {
+    throw new Error(`Agent tool definitions exceed ${MAX_TOTAL_TOOL_DEFINITIONS} tools`);
+  }
+  const payloadChars = JSON.stringify(definitions).length;
+  const payloadLimit = provider === 'local' ? MAX_LOCAL_TOOL_PAYLOAD_CHARS : MAX_TOTAL_TOOL_PAYLOAD_CHARS;
+  if (payloadChars > payloadLimit) {
+    throw new Error(`Agent tool definitions exceed ${payloadLimit} characters for ${provider} context`);
+  }
+}
+
 async function resolveTools(
   context: AgentToolContext,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  provider: LLMConfig['provider'],
 ): Promise<{ definitions: AgentTool[]; mcpTools: MCPToolRegistry; clients: HttpMCPClient[] }> {
   const mcpTools: MCPToolRegistry = new Map();
   const definitions: AgentTool[] = [];
@@ -378,11 +658,14 @@ async function resolveTools(
             parameters: tool.inputSchema as JsonSchema,
           },
         });
+        assertToolDefinitions([...TOOL_DEFINITIONS, ...definitions], provider);
       }
     }
-    return { definitions: [...TOOL_DEFINITIONS, ...definitions], mcpTools, clients };
+    const allDefinitions = [...TOOL_DEFINITIONS, ...definitions];
+    assertToolDefinitions(allDefinitions, provider);
+    return { definitions: allDefinitions, mcpTools, clients };
   } catch (error) {
-    await Promise.allSettled(clients.map((client) => client.close(signal)));
+    await Promise.allSettled(clients.map((client) => client.close()));
     throw error;
   }
 }
@@ -464,8 +747,9 @@ export async function runAgentChat(
   const toolContext = { ...context, signal };
   let clients: HttpMCPClient[] = [];
   try {
-    const resolved = await resolveTools(toolContext, signal);
+    const resolved = await resolveTools(toolContext, signal, llm.provider);
     clients = resolved.clients;
+    assertToolDefinitions(resolved.definitions, llm.provider);
     const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
     const toolPayloadChars = JSON.stringify(resolved.definitions).length;
     const baseBudget = llm.provider === 'local' ? LOCAL_CONTEXT_CHARS : MAX_TOTAL_CONTEXT_CHARS;
@@ -481,7 +765,7 @@ export async function runAgentChat(
     }
     return await runOpenAIChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
   } finally {
-    await Promise.allSettled(clients.map((client) => client.close(signal)));
+    await Promise.allSettled(clients.map((client) => client.close()));
   }
 }
 

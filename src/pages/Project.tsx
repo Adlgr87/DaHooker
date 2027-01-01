@@ -204,6 +204,8 @@ function AiReverse({ active }: { active: boolean }) {
     approvalResolver.current?.(false);
     approvalResolver.current = null;
     abortController.current?.abort();
+    abortController.current = null;
+    window.setTimeout(() => setApproval(null), 0);
   }, [active]);
 
   const requestApproval = (request: { name: string; args: Record<string, unknown> }) =>
@@ -415,7 +417,7 @@ function AiReverse({ active }: { active: boolean }) {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <AlertDialog open={approval !== null} onOpenChange={(open) => !open && resolveApproval(false)}>
+      <AlertDialog open={active && approval !== null} onOpenChange={(open) => !open && resolveApproval(false)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Allow this agent action?</AlertDialogTitle>
