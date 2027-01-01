@@ -136,5 +136,9 @@ describe('redactManifestText', () => {
     expect(redactManifestText("https://example.test?token='secret'")).not.toContain('secret');
     expect(redactManifestText('https://example.test/path|token=secret')).not.toContain('secret');
     expect(redactManifestText('See https://example.test/path for details.')).toBe('See https://example.test for details.');
+    expect(redactManifestText('"https://one.test/path?token=secret" and "https://two.test/path"'))
+      .toBe('"https://one.test" and "https://two.test"');
+    expect(redactManifestText('prefix "https://example.test/path?token=secret" suffix'))
+      .toBe('prefix "https://example.test" suffix');
   });
 });

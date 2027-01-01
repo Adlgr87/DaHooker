@@ -29,25 +29,64 @@ export function publicServerUrl(value?: string): string | null {
 }
 
 /**
- * Redact URI tokens in free-form metadata. The match deliberately consumes
- * quotes and other delimiters so a malformed or quoted URL cannot leave a
- * credential-bearing suffix behind.
+ * Redact URI tokens in free-form metadata without consuming surrounding quotes
+ * or prose. Quoted query values and token-bearing suffixes stay inside the
+ * redacted span so credentials cannot survive as trailing text.
  */
 export function redactManifestText(value: string): string {
-  return value.replace(/\b[a-z][a-z0-9+.-]*:(?:\/\/)?[^\r\n<>`]*/gi, (match) => {
-    const trailing = match.match(/["')\]}.,;!?]+$/)?.[0] ?? '';
-    const candidate = trailing ? match.slice(0, -trailing.length) : match;
-    const whitespace = candidate.search(/\s/);
-    if (whitespace >= 0) {
-      const head = candidate.slice(0, whitespace);
-      const tail = candidate.slice(whitespace);
-      const continuesUrl = /[?#@=]/.test(tail) || /\b[a-z][a-z0-9+.-]*:/i.test(tail);
-      if (!continuesUrl) {
-        return `${publicServerUrl(head) ?? '[redacted-url]'}${tail}${trailing}`;
-      }
+  const scheme = /\b[a-z][a-z0-9+.-]*:(?=\S)/gi;
+  const continuation = /^\s+((?:="[^"\r\n]*"|='[^'\r\n]*'|[^\s"'`<>])+)/;
+  let result = '';
+  let index = 0;
+
+  while (index < value.length) {
+    scheme.lastIndex = index;
+    const match = scheme.exec(value);
+    if (!match) {
+      result += value.slice(index);
+      break;
     }
-    return `${publicServerUrl(candidate) ?? '[redacted-url]'}${trailing}`;
-  });
+
+    const start = match.index;
+    result += value.slice(index, start);
+    let end = start + match[0].length;
+    let quote: string | null = null;
+
+    while (end < value.length) {
+      const char = value[end];
+      if (quote) {
+        if (char === quote) quote = null;
+        end += 1;
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        if (value[end - 1] === '=') {
+          quote = char;
+          end += 1;
+          continue;
+        }
+        break;
+      }
+      if (char === '\r' || char === '\n' || char === '<' || char === '>' || char === '`') break;
+      if (/\s/.test(char)) {
+        const next = continuation.exec(value.slice(end));
+        const token = next?.[1];
+        if (!token || /^[a-z][a-z0-9+.-]*:/i.test(token) || !/[?#@=]/.test(token)) break;
+        end += next[0].length;
+        continue;
+      }
+      end += 1;
+    }
+
+    const raw = value.slice(start, end);
+    const trailing = raw.match(/[)\]}.,;!?]+$/)?.[0] ?? '';
+    const candidate = trailing ? raw.slice(0, -trailing.length) : raw;
+    const head = candidate.split(/\s/, 1)[0] ?? candidate;
+    result += `${publicServerUrl(head) ?? '[redacted-url]'}${trailing}`;
+    index = end;
+  }
+
+  return result;
 }
 
 export function safeRemoteSkillName(value: string): string {

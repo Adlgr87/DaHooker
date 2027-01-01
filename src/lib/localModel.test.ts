@@ -27,7 +27,7 @@ describe('local model commands', () => {
     expect(() => validateModelUrl('https://example.test/model.zip')).toThrow(/gguf/);
   });
 
-  it('builds resumable downloads and a loopback-only server command', async () => {
+  it('builds resumable downloads and a loopback-only server command', () => {
     const url = 'https://huggingface.co/org/model/resolve/main/model-Q4_K_M.gguf';
     const download = buildLocalDownloadCommand(url);
     expect(download).toContain('curl -fL --retry 3 --retry-delay 2 -C - -o "$part" ' + shellQuote(url));
@@ -54,16 +54,21 @@ describe('local model commands', () => {
     expect(start).not.toContain('grep -Fxq');
     expect(() => execFileSync('bash', ['-n', '-c', start], { stdio: 'pipe' })).not.toThrow();
     expect(() => execFileSync('bash', ['-n', '-c', buildLocalStopCommand()], { stdio: 'pipe' })).not.toThrow();
+  });
 
-    const root = mkdtempSync(join(tmpdir(), 'dahooker-local-model-'));
-    let fakeServer: ReturnType<typeof spawn> | undefined;
-    try {
-      const bin = join(root, 'bin');
-      const models = join(root, 'models');
-      mkdirSync(bin);
-      mkdirSync(models);
-      const curl = join(bin, 'curl');
-      writeFileSync(curl, `#!/bin/sh
+  it.skipIf(process.platform !== 'linux' || !existsSync('/proc/self/cmdline'))(
+    'removes partial downloads and retains the PID when stop fails',
+    async () => {
+      const url = 'https://huggingface.co/org/model/resolve/main/model-Q4_K_M.gguf';
+      const root = mkdtempSync(join(tmpdir(), 'dahooker-local-model-'));
+      let fakeServer: ReturnType<typeof spawn> | undefined;
+      try {
+        const bin = join(root, 'bin');
+        const models = join(root, 'models');
+        mkdirSync(bin);
+        mkdirSync(models);
+        const curl = join(bin, 'curl');
+        writeFileSync(curl, `#!/bin/sh
 out=
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-o" ]; then shift; out=$1; fi
@@ -72,44 +77,46 @@ done
 printf 'model-bytes' > "$out"
 `, { mode: 0o755 });
 
-      const finalModel = join(models, modelFileName(url));
-      writeFileSync(finalModel, 'original-model');
-      const downloadFailure = spawnSync('bash', ['-c', verifiedDownload.replaceAll(LOCAL_MODEL_DIR, models)], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
-        encoding: 'utf8',
-      });
-      expect(downloadFailure.error).toBeUndefined();
-      expect(downloadFailure.status).not.toBe(0);
-      expect(readFileSync(finalModel, 'utf8')).toBe('original-model');
-      expect(readdirSync(models).filter((name) => name.endsWith('.part'))).toEqual([]);
-      expect(readdirSync(models).filter((name) => name.endsWith('.gguf'))).toEqual([modelFileName(url)]);
+        const finalModel = join(models, modelFileName(url));
+        writeFileSync(finalModel, 'original-model');
+        const verifiedDownload = buildLocalDownloadCommand(url, 'a'.repeat(64));
+        const downloadFailure = spawnSync('bash', ['-c', verifiedDownload.replaceAll(LOCAL_MODEL_DIR, models)], {
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+          encoding: 'utf8',
+        });
+        expect(downloadFailure.error).toBeUndefined();
+        expect(downloadFailure.status).not.toBe(0);
+        expect(readFileSync(finalModel, 'utf8')).toBe('original-model');
+        expect(readdirSync(models).filter((name) => name.endsWith('.part'))).toEqual([]);
+        expect(readdirSync(models).filter((name) => name.endsWith('.gguf'))).toEqual([modelFileName(url)]);
 
-      const pidFile = join(root, 'llama-server.pid');
-      fakeServer = spawn('bash', ['-c', 'exec -a llama-server sleep 30'], { stdio: 'ignore' });
-      const fakePid = fakeServer.pid;
-      if (!fakePid) throw new Error('Could not start fake llama-server');
-      for (let attempt = 0; attempt < 50; attempt += 1) {
-        try {
-          if (readFileSync(`/proc/${fakePid}/cmdline`).includes('llama-server')) break;
-        } catch {
-          // Wait for exec to replace the shell command line.
+        const pidFile = join(root, 'llama-server.pid');
+        fakeServer = spawn('bash', ['-c', 'exec -a llama-server sleep 30'], { stdio: 'ignore' });
+        const fakePid = fakeServer.pid;
+        if (!fakePid) throw new Error('Could not start fake llama-server');
+        for (let attempt = 0; attempt < 50; attempt += 1) {
+          try {
+            if (readFileSync(`/proc/${fakePid}/cmdline`).includes('llama-server')) break;
+          } catch {
+            // Wait for exec to replace the shell command line.
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
         }
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        writeFileSync(pidFile, `${fakePid}\n`);
+        const stopFailureScript = [
+          'kill() { return 0; }',
+          'sleep() { :; }',
+          buildLocalStopCommand().replaceAll(LOCAL_MODEL_PID_FILE, pidFile),
+        ].join('\n');
+        const stopFailure = spawnSync('bash', ['-c', stopFailureScript], { encoding: 'utf8' });
+        expect(stopFailure.error).toBeUndefined();
+        expect(stopFailure.status).not.toBe(0);
+        expect(existsSync(pidFile)).toBe(true);
+        expect(stopFailure.stderr).toContain('llama-server did not stop');
+      } finally {
+        fakeServer?.kill('SIGKILL');
+        rmSync(root, { recursive: true, force: true });
       }
-      writeFileSync(pidFile, `${fakePid}\n`);
-      const stopFailureScript = [
-        'kill() { return 0; }',
-        'sleep() { :; }',
-        buildLocalStopCommand().replaceAll(LOCAL_MODEL_PID_FILE, pidFile),
-      ].join('\n');
-      const stopFailure = spawnSync('bash', ['-c', stopFailureScript], { encoding: 'utf8' });
-      expect(stopFailure.error).toBeUndefined();
-      expect(stopFailure.status).not.toBe(0);
-      expect(existsSync(pidFile)).toBe(true);
-      expect(stopFailure.stderr).toContain('llama-server did not stop');
-    } finally {
-      fakeServer?.kill('SIGKILL');
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 });

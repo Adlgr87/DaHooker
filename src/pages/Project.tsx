@@ -201,8 +201,12 @@ function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string
 
   useEffect(() => {
     if (active) return;
-    approvalResolver.current?.(false);
-    approvalResolver.current = null;
+    const resolver = approvalResolver.current;
+    if (resolver) {
+      approvalResolver.current = null;
+      resolver(false);
+      setApproval(null);
+    }
     abortController.current?.abort();
     abortController.current = null;
   }, [active]);
