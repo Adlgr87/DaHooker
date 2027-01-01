@@ -167,4 +167,8 @@ PR #4 is merged. This follow-up addresses the remaining Cubic review findings, i
 
 ## License
 
-No project-wide license file is currently present. Add one before redistributing binaries or third-party integrations. External tools keep their own licenses; GPL components such as MobSF or objection should remain external processes unless the distribution model is compatible.
+DaHooker is licensed under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/).
+
+Anyone may use, study, modify, and distribute DaHooker for noncommercial purposes. Commercial use requires a separate commercial license from the copyright holder. See [LICENSE](LICENSE) for the full terms.
+
+External tools keep their own licenses; GPL components such as MobSF or objection should remain external processes unless the distribution model is compatible.
