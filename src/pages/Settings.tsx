@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/useToast';
 import { useXposed } from '@/hooks/useXposed';
 import { httpText } from '@/lib/http';
 import { testHttpMcpServer } from '@/lib/mcp';
+import { parseHttpUrl, publicServerUrl, redactManifestText, safeRemoteSkillName } from '@/lib/urls';
 import {
   buildLocalDownloadCommand,
   buildLocalInstallCommand,
@@ -93,6 +94,7 @@ function LlmSettings() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; title?: string } | null>(null);
   const [modelUrl, setModelUrl] = useState(DEFAULT_LOCAL_MODEL_URL);
+  const [modelChecksum, setModelChecksum] = useState('');
   const [localBusy, setLocalBusy] = useState<string | null>(null);
   const [localMessage, setLocalMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -108,6 +110,16 @@ function LlmSettings() {
         variant: 'destructive',
         title: 'Missing fields',
         description: 'Base URL and model are required.',
+      });
+      return;
+    }
+    try {
+      parseHttpUrl(form.baseUrl, 'LLM base URL');
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Invalid base URL',
+        description: error instanceof Error ? error.message : 'Enter an HTTP or HTTPS URL.',
       });
       return;
     }
@@ -195,13 +207,14 @@ function LlmSettings() {
     setLocalMessage(null);
     try {
       if (!xposed.isNative) throw new Error('Local runtime control requires the Android app.');
-      const commands = {
-        install: buildLocalInstallCommand(),
-        download: buildLocalDownloadCommand(modelUrl),
-        start: buildLocalStartCommand(modelUrl),
-        stop: buildLocalStopCommand(),
-      };
-      const result = await xposed.runInTermux(commands[action], {
+      const command = action === 'install'
+        ? buildLocalInstallCommand()
+        : action === 'download'
+          ? buildLocalDownloadCommand(modelUrl, modelChecksum.trim() || undefined)
+          : action === 'start'
+            ? buildLocalStartCommand(modelUrl)
+            : buildLocalStopCommand();
+      const result = await xposed.runInTermux(command, {
         waitForResult: action !== 'start',
         timeoutMs: 600_000,
       });
@@ -214,7 +227,7 @@ function LlmSettings() {
       } else {
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
         setLocalMessage({
-          ok: (result.exitCode ?? 0) === 0,
+          ok: result.exitCode === 0,
           text: `exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`,
         });
       }
@@ -366,6 +379,19 @@ function LlmSettings() {
               placeholder="https://huggingface.co/.../model-Q4_K_M.gguf"
             />
           </div>
+          <div className="space-y-2">
+            <Label htmlFor="local-model-checksum">Expected SHA-256 (optional)</Label>
+            <Input
+              id="local-model-checksum"
+              value={modelChecksum}
+              onChange={(event) => setModelChecksum(event.target.value)}
+              placeholder="64-character SHA-256 from the model publisher"
+              className="font-mono text-xs"
+            />
+            <p className="text-xs text-muted-foreground">
+              When supplied, the downloaded file is verified before it replaces the final GGUF.
+            </p>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
@@ -477,11 +503,18 @@ function SkillsSettings() {
   const importUrl = async () => {
     if (!url.trim()) return;
     try {
-      const response = await fetch(url.trim());
-      if (!response.ok) {
-        throw new Error(`${response.status} ${response.statusText}`);
+      const parsed = parseHttpUrl(url, 'Skill URL');
+      if (parsed.username || parsed.password) {
+        throw new Error('Skill URL must not contain embedded credentials');
       }
-      const text = await response.text();
+      const response = await httpText(parsed.toString(), {
+        timeoutMs: 30_000,
+        maxResponseBytes: 1024 * 1024,
+      });
+      if (!response.ok) {
+        throw new Error(`${response.status} Request failed`);
+      }
+      const text = response.text;
       let jsonSkills: AgentSkill[] | null = null;
       try {
         jsonSkills = parseSkillJson(text);
@@ -495,12 +528,10 @@ function SkillsSettings() {
         return;
       }
       const detected = urlFormat === 'auto' ? detectSkillFormat(text) : urlFormat;
-      const derivedName =
-        url.split('/').filter(Boolean).pop()?.replace(/\.[a-z0-9]+$/i, '') || 'remote-skill';
       const skill: AgentSkill = {
         id: createAgentId('skill'),
-        name: derivedName,
-        description: `Imported from ${redactManifestText(url.trim())}`,
+        name: safeRemoteSkillName(parsed.toString()),
+        description: `Imported from ${publicServerUrl(parsed.toString()) ?? parsed.hostname}`,
         format: detected,
         content: text,
         source: 'url',
@@ -740,15 +771,24 @@ function McpSettings() {
 
   const addUrl = () => {
     if (!url.trim()) return;
-    const server: MCPServer = {
-      id: createAgentId('mcp'),
-      name: redactManifestText(url.trim()),
-      type: urlType,
-      url: url.trim(),
-    };
-    addMcpServer(server);
-    toast({ title: 'MCP server added', description: `${urlType} · ${server.name}` });
-    setUrl('');
+    try {
+      const parsed = parseHttpUrl(url, 'MCP server URL');
+      const server: MCPServer = {
+        id: createAgentId('mcp'),
+        name: publicServerUrl(parsed.toString()) ?? parsed.hostname,
+        type: urlType,
+        url: parsed.toString(),
+      };
+      addMcpServer(server);
+      toast({ title: 'MCP server added', description: `${urlType} · ${server.name}` });
+      setUrl('');
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Invalid MCP URL',
+        description: error instanceof Error ? error.message : 'Enter an HTTP or HTTPS URL.',
+      });
+    }
   };
 
   const testServer = async (server: MCPServer) => {
@@ -783,8 +823,8 @@ function McpSettings() {
           <h3 className="font-medium">MCP connections</h3>
           <p className="text-sm text-muted-foreground">
             HTTP MCP servers are initialized when the AI agent runs, and their tools
-            require approval before execution. SSE and stdio configurations are stored
-            for export but are not executed by this build.
+            require approval before execution. SSE and stdio configurations stay
+            in private app state; the public manifest lists only sanitized metadata.
           </p>
         </div>
         <Badge variant="secondary">{state.mcpServers.length} server(s)</Badge>
@@ -795,9 +835,9 @@ function McpSettings() {
           {state.mcpServers.map((server) => (
             <Card key={server.id} className="gap-2">
               <CardHeader className="gap-1.5">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <CardTitle className="min-w-0 break-words font-mono text-sm">{server.name}</CardTitle>
-                  <div className="flex shrink-0 items-center gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="font-mono text-sm">{redactManifestText(server.name)}</CardTitle>
+                  <div className="flex items-center gap-2">
                     <Badge variant="outline">{server.type}</Badge>
                     {server.type === 'http' && (
                       <Button
@@ -826,7 +866,7 @@ function McpSettings() {
                 <CardDescription className="break-words font-mono text-xs">
                   {server.type === 'stdio'
                     ? `${server.command} ${(server.args ?? []).join(' ')}`.trim()
-                    : server.url}
+                    : publicServerUrl(server.url) ?? redactManifestText(server.url ?? '')}
                 </CardDescription>
                 {testResults[server.id] && (
                   <p className="text-xs text-muted-foreground">{testResults[server.id]}</p>
@@ -956,31 +996,27 @@ function McpSettings() {
 
 export function Settings() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { ready } = useAgentState();
   const requestedTab = searchParams.get('tab') ?? 'llm';
   const tab = ['llm', 'skills', 'mcp'].includes(requestedTab) ? requestedTab : 'invalid';
-
-  if (!ready) {
-    return (
-      <div className="min-h-screen bg-background">
-        <AppHeader />
-        <main id="main-content" className="container py-8">
-          <p className="text-sm text-muted-foreground">Loading secure settings…</p>
-        </main>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
-      <main id="main-content" className="container py-8">
+      <main id="main-content" tabIndex={-1} className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Settings</h1>
         <p className="text-sm text-muted-foreground">
           Configure your LLM, manage agent skills, and wire up MCP connections.
         </p>
       </div>
+      {tab === 'invalid' && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertTitle>Unknown settings tab</AlertTitle>
+          <AlertDescription>
+            Choose LLM, Skills or MCP from the navigation above.
+          </AlertDescription>
+        </Alert>
+      )}
       <Tabs value={tab} onValueChange={(value) => setSearchParams({ tab: value })}>
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="llm" className="gap-1.5">

@@ -106,6 +106,7 @@ const Index = () => {
   const xposed = useXposed();
   const toolchain = useToolchain();
   const [command, setCommand] = useState('id');
+  const [termuxMessage, setTermuxMessage] = useState<string | null>(null);
 
   useEffect(() => {
     void privileges.refresh();
@@ -116,6 +117,11 @@ const Index = () => {
   const root = privileges.check?.root ?? false;
   const shizukuRunning = privileges.check?.shizukuRunning ?? false;
   const shizukuPermission = privileges.check?.shizukuPermission ?? 'unavailable';
+  const xposedLoaded = xposed.state?.loaded ?? false;
+  const fridaDetected = xposed.frameworks.some((framework) => framework.label === 'Frida');
+  const zygiskDetected = xposed.frameworks.some((framework) =>
+    ['Magisk', 'KernelSU', 'APatch', 'Zygisk'].includes(framework.label),
+  );
 
   const runCommand = async () => {
     const trimmed = command.trim();
@@ -123,11 +129,28 @@ const Index = () => {
     await privileges.exec('sh', ['-c', trimmed]);
   };
 
+  const testTermux = async () => {
+    if (!xposed.isNative) return;
+    setTermuxMessage(null);
+    try {
+      const result = await xposed.runInTermux('echo connected-from-dahooker');
+      if (!result) {
+        setTermuxMessage('Command cancelled.');
+        return;
+      }
+      const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+      setTermuxMessage(`exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`);
+    } catch (error) {
+      setTermuxMessage(error instanceof Error ? error.message : 'Termux bridge test failed.');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
       <main id="main-content">
 
+      <main id="main-content" tabIndex={-1}>
       {/* Hero */}
       <section className="relative overflow-hidden border-b">
         <div className="absolute inset-0 bg-gradient-to-br from-primary/10 via-transparent to-primary/5" />
@@ -186,7 +209,7 @@ const Index = () => {
               privileges.isNative
                 ? root
                   ? 'Root detected — privileged shell available.'
-                  : 'No su binary found on this device.'
+                  : 'Root was not verified on this device.'
                 : 'Root detection status for the current environment.'
             }
             badge={
@@ -251,20 +274,20 @@ const Index = () => {
           <PrivilegeCard
             icon={Layers}
             name="Xposed"
-            description="Xposed/LSPosed module status and hook framework."
-            badge={<Badge variant="outline">{Capacitor.isNativePlatform() ? 'Android' : 'Web build'}</Badge>}
+            description="Self-process Xposed/LSPosed hook lab status; no third-party injection."
+            badge={<Badge variant={!privileges.isNative ? 'outline' : xposedLoaded ? 'default' : 'secondary'}>{!privileges.isNative ? 'Web build' : xposedLoaded ? 'Loaded' : 'Not loaded'}</Badge>}
           />
           <PrivilegeCard
             icon={Bug}
             name="Frida"
-            description="Frida instrumentation and Zygisk runtime status."
-            badge={<Badge variant="outline">{Capacitor.isNativePlatform() ? 'Android' : 'Web build'}</Badge>}
+            description="Frida instrumentation and server tooling status."
+            badge={<Badge variant={!privileges.isNative ? 'outline' : fridaDetected ? 'default' : 'secondary'}>{!privileges.isNative ? 'Web build' : fridaDetected ? 'Detected' : 'Not detected'}</Badge>}
           />
           <PrivilegeCard
             icon={Cpu}
             name="Zygisk module"
-            description="No Zygisk module is packaged in this build."
-            badge={<Badge variant="outline">Not integrated</Badge>}
+            description="Detected Magisk/KernelSU/APatch/Zygisk providers."
+            badge={<Badge variant={!privileges.isNative ? 'outline' : zygiskDetected ? 'default' : 'secondary'}>{!privileges.isNative ? 'Web build' : zygiskDetected ? 'Detected' : 'Not detected'}</Badge>}
           />
         </div>
       </section>
@@ -426,12 +449,17 @@ const Index = () => {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => void xposed.runInTermux('echo connected-from-dahooker')}
                   disabled={!xposed.isNative}
+                  onClick={() => void testTermux()}
                 >
                   Test
                 </Button>
               </div>
+              {termuxMessage && (
+                <p role="status" aria-live="polite" className="whitespace-pre-wrap text-xs text-muted-foreground">
+                  {termuxMessage}
+                </p>
+              )}
             </CardContent>
           </Card>
         </div>

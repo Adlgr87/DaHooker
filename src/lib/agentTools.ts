@@ -1,6 +1,7 @@
 import type { AgentSkill, LLMConfig, MCPServer } from '@/lib/agentTypes';
 import { httpText } from '@/lib/http';
 import { connectHttpMcpServers, type HttpMCPClient, type MCPToolDefinition } from '@/lib/mcp';
+import { parseHttpUrl, redactManifestText } from '@/lib/urls';
 
 const DEFAULT_SYSTEM_PROMPT = [
   'You are DaHooker, an Android reverse-engineering assistant running on the user\'s device.',
@@ -28,14 +29,14 @@ export interface AgentToolContext {
   signal?: AbortSignal;
   mcpServers?: MCPServer[];
   requestApproval?: (request: { name: string; args: Record<string, unknown> }) => Promise<boolean>;
-  execPrivileged: (command: string) => Promise<string>;
-  runTermux: (command: string) => Promise<string>;
-  checkToolchain: () => Promise<string>;
-  installTool: (id: string) => Promise<string>;
+  execPrivileged: (command: string, options?: { signal?: AbortSignal }) => Promise<string>;
+  runTermux: (command: string, options?: { signal?: AbortSignal }) => Promise<string>;
+  checkToolchain: (options?: { signal?: AbortSignal }) => Promise<string>;
+  installTool: (id: string, options?: { signal?: AbortSignal }) => Promise<string>;
   xposedStatus: () => Promise<string>;
   toggleHook: (hook: string) => Promise<string>;
-  fridaControl: (action: 'start' | 'stop' | 'status') => Promise<string>;
-  analyzeSo: (path: string) => Promise<string>;
+  fridaControl: (action: 'start' | 'stop' | 'status', options?: { signal?: AbortSignal }) => Promise<string>;
+  analyzeSo: (path: string, options?: { signal?: AbortSignal }) => Promise<string>;
 }
 
 export const HOOK_KEYS = [
@@ -44,7 +45,6 @@ export const HOOK_KEYS = [
   'removeScreenshotDetection',
   'removeCaptureDetection',
   'removeDialogs',
-  'modifiedVersion',
   'injectTip',
   'algorithmicTracking',
 ] as const;
@@ -99,7 +99,7 @@ const TOOL_DEFINITIONS: AgentTool[] = [
     function: {
       name: 'check_toolchain',
       description:
-        'Verify which reverse-engineering tools are installed on the device (frida-server, apktool, jadx, aapt, zipalign, apksigner, adb, lspctl, busybox).',
+        'Verify which reverse-engineering tools are installed on the device (frida-server, frida-tools, apktool, jadx, aapt, zipalign, apksigner, adb, lspctl, busybox, llama-cpp, rizin).',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -128,6 +128,7 @@ const TOOL_DEFINITIONS: AgentTool[] = [
               'git',
               'python',
               'binutils',
+              'llama-cpp',
               'rizin',
             ],
           },
@@ -204,6 +205,19 @@ const MAX_TOOL_OUTPUT_CHARS = 24_000;
 const MAX_HISTORY_MESSAGES = 12;
 const MAX_MESSAGE_CHARS = 48_000;
 const MAX_SKILL_CHARS = 12_000;
+const MAX_SYSTEM_CHARS = 8_000;
+const MAX_TOTAL_CONTEXT_CHARS = 64_000;
+const LOCAL_CONTEXT_CHARS = 6_000;
+const MAX_TOOL_CALLS_PER_ROUND = 16;
+const MAX_TOTAL_TOOL_DEFINITIONS = 64;
+const MAX_TOTAL_TOOL_PAYLOAD_CHARS = 32_000;
+const MAX_LOCAL_TOOL_PAYLOAD_CHARS = 6_000;
+
+function asToolArgs(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
 
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -219,16 +233,369 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-function boundedMessages(messages: ChatMessage[]): ChatMessage[] {
-  return messages.slice(-MAX_HISTORY_MESSAGES).map((message) => ({
-    ...message,
-    content: message.content.slice(0, MAX_MESSAGE_CHARS),
-  }));
+function boundedMessages(messages: ChatMessage[], budget: number): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  let remaining = Math.max(0, budget);
+  const recent = messages.slice(-MAX_HISTORY_MESSAGES);
+  for (let index = recent.length - 1; index >= 0 && remaining > 0; index -= 1) {
+    const message = recent[index];
+    const content = message.content.slice(0, Math.min(MAX_MESSAGE_CHARS, remaining));
+    result.unshift({ ...message, content });
+    remaining -= content.length;
+  }
+  return result;
 }
 
-function truncateToolOutput(output: string): string {
-  if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
-  return `${output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n\n[output truncated at ${MAX_TOOL_OUTPUT_CHARS} characters]`;
+function buildSystemPrompt(baseSystem: string, skills: AgentSkill[] | undefined): string {
+  const base = baseSystem.slice(0, MAX_SYSTEM_CHARS / 2);
+  const skillText = (skills ?? [])
+    .filter((skill) => skill.content.trim())
+    .slice(0, 8)
+    .map((skill) => `## Skill: ${skill.name}\n${skill.description ? `${skill.description}\n` : ''}${skill.content.slice(0, MAX_SKILL_CHARS)}`)
+    .join('\n\n');
+  const header = skillText ? '# User-provided agent skills\n' : '';
+  const available = Math.max(0, MAX_SYSTEM_CHARS - base.length - header.length);
+  return [base, skillText ? `${header}${skillText.slice(0, available)}` : '']
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function truncateToolOutput(output: string, maxChars: number): string {
+  if (output.length <= maxChars) return output;
+  return `${output.slice(0, maxChars)}\n\n[output truncated at ${maxChars} characters]`;
+}
+
+function isOpenAIToolCall(value: unknown): value is OpenAIToolCall {
+  return typeof value === 'object' && value !== null
+    && 'id' in value && typeof value.id === 'string'
+    && 'function' in value && typeof value.function === 'object' && value.function !== null;
+}
+
+function openAIToolCalls(message: Record<string, unknown>): OpenAIToolCall[] {
+  return Array.isArray(message.tool_calls) ? message.tool_calls.filter(isOpenAIToolCall) : [];
+}
+
+function shrinkLongestOpenAIContent(messages: Array<Record<string, unknown>>): boolean {
+  let target = -1;
+  let longest = 0;
+  for (let index = 0; index < messages.length; index += 1) {
+    const content = messages[index].content;
+    if (typeof content === 'string' && content.length > longest) {
+      longest = content.length;
+      target = index;
+    }
+  }
+  if (target < 0 || longest === 0) return false;
+  const message = messages[target];
+  messages[target] = {
+    ...message,
+    content: (message.content as string).slice(0, Math.floor(longest / 2)),
+  };
+  return true;
+}
+
+function compactOpenAIGroup(
+  group: Array<Record<string, unknown>>,
+  budget: number,
+): Array<Record<string, unknown>> {
+  const compact = group.map((message) => {
+    const next = { ...message };
+    if (typeof next.content === 'string') next.content = next.content.slice(0, 512);
+    const calls = openAIToolCalls(next);
+    if (calls.length > 0) {
+      next.tool_calls = calls.map((call) => ({
+        ...call,
+        function: { ...call.function, arguments: '{}' },
+      }));
+    }
+    return next;
+  });
+  if (JSON.stringify(compact).length <= budget) return compact;
+
+  let toolAssistantIndex = -1;
+  for (let index = compact.length - 1; index >= 0; index -= 1) {
+    if (compact[index].role === 'assistant' && openAIToolCalls(compact[index]).length > 0) {
+      toolAssistantIndex = index;
+      break;
+    }
+  }
+
+  if (toolAssistantIndex >= 0) {
+    const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user', content: '' };
+    const assistant = compact[toolAssistantIndex];
+    const allCalls = openAIToolCalls(assistant);
+    const allTools = compact.slice(toolAssistantIndex + 1).filter((message) => message.role === 'tool');
+    let calls = allCalls;
+    const buildExchange = () => {
+      const ids = new Set(calls.map((call) => call.id));
+      return [
+        user,
+        { ...assistant, tool_calls: calls },
+        ...allTools.filter((message) => typeof message.tool_call_id === 'string' && ids.has(message.tool_call_id)),
+      ];
+    };
+    let selected = buildExchange();
+    while (JSON.stringify(selected).length > budget && calls.length > 1) {
+      calls = calls.slice(-1);
+      selected = buildExchange();
+    }
+    while (JSON.stringify(selected).length > budget && shrinkLongestOpenAIContent(selected)) {
+      // Reduce free-form text while preserving tool-call ids and message roles.
+    }
+    if (JSON.stringify(selected).length > budget && calls.length === 1) {
+      const call = calls[0];
+      const id = call.id.slice(0, 64);
+      selected = selected.map((message) => {
+        if (message.role === 'assistant') return { ...message, tool_calls: [{ ...call, id }] };
+        if (message.role === 'tool' && message.tool_call_id === call.id) {
+          return { ...message, tool_call_id: id };
+        }
+        return message;
+      });
+    }
+    return selected;
+  }
+
+  const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user', content: '' };
+  const assistant = [...compact].reverse().find((message) => message.role === 'assistant');
+  const selected = assistant ? [user, assistant] : [user];
+  while (JSON.stringify(selected).length > budget && shrinkLongestOpenAIContent(selected)) {
+    // Keep the latest user/assistant text within the remaining budget.
+  }
+  return JSON.stringify(selected).length > budget ? selected.slice(0, 1) : selected;
+}
+
+function fitOpenAIHistory(history: Array<Record<string, unknown>>, budget: number): Array<Record<string, unknown>> {
+  const system = history[0]?.role === 'system' ? [history[0]] : [];
+  const rest = history.slice(system.length);
+  const groups: Array<Array<Record<string, unknown>>> = [];
+  for (let index = 0; index < rest.length;) {
+    const item = rest[index];
+    if (item.role !== 'user') {
+      index += 1;
+      continue;
+    }
+    const group = [item];
+    index += 1;
+    while (index < rest.length && rest[index].role !== 'user') {
+      group.push(rest[index]);
+      index += 1;
+    }
+    groups.push(group);
+  }
+
+  let remaining = budget - JSON.stringify(system).length;
+  const selected: Array<Record<string, unknown>> = [];
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index];
+    const size = JSON.stringify(group).length;
+    if (size <= remaining) {
+      selected.unshift(...group);
+      remaining -= size;
+      continue;
+    }
+    selected.unshift(...compactOpenAIGroup(group, Math.max(0, remaining)));
+    break;
+  }
+  return [...system, ...selected];
+}
+
+type AnthropicConversationMessage = { role: 'user' | 'assistant'; content: string | unknown[] };
+
+function isAnthropicBlock(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasAnthropicToolUse(message: AnthropicConversationMessage): boolean {
+  return message.role === 'assistant' && Array.isArray(message.content)
+    && message.content.some((block) => isAnthropicBlock(block) && block.type === 'tool_use');
+}
+
+function isAnthropicToolResult(message: AnthropicConversationMessage): boolean {
+  return message.role === 'user' && Array.isArray(message.content)
+    && message.content.some((block) => isAnthropicBlock(block) && block.type === 'tool_result');
+}
+
+function compactAnthropicMessage(message: AnthropicConversationMessage): AnthropicConversationMessage {
+  if (typeof message.content === 'string') {
+    return { ...message, content: message.content.slice(0, 512) };
+  }
+  return {
+    ...message,
+    content: message.content.map((block) => {
+      if (!isAnthropicBlock(block)) return block;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        return { ...block, text: block.text.slice(0, 512) };
+      }
+      if (block.type === 'tool_use') return { ...block, input: {} };
+      if (block.type === 'tool_result' && typeof block.content === 'string') {
+        return { ...block, content: block.content.slice(0, 512) };
+      }
+      return block;
+    }),
+  };
+}
+
+function shrinkLongestAnthropicContent(messages: AnthropicConversationMessage[]): boolean {
+  let targetMessage = -1;
+  let targetBlock = -1;
+  let longest = 0;
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+    const message = messages[messageIndex];
+    if (typeof message.content === 'string') {
+      if (message.content.length > longest) {
+        longest = message.content.length;
+        targetMessage = messageIndex;
+        targetBlock = -1;
+      }
+      continue;
+    }
+    for (let blockIndex = 0; blockIndex < message.content.length; blockIndex += 1) {
+      const block = message.content[blockIndex];
+      if (!isAnthropicBlock(block)) continue;
+      const text = block.type === 'text' && typeof block.text === 'string'
+        ? block.text
+        : block.type === 'tool_result' && typeof block.content === 'string'
+          ? block.content
+          : null;
+      if (text && text.length > longest) {
+        longest = text.length;
+        targetMessage = messageIndex;
+        targetBlock = blockIndex;
+      }
+    }
+  }
+  if (targetMessage < 0 || longest === 0) return false;
+  const message = messages[targetMessage];
+  if (targetBlock < 0 || typeof message.content === 'string') {
+    messages[targetMessage] = {
+      ...message,
+      content: (message.content as string).slice(0, Math.floor(longest / 2)),
+    };
+    return true;
+  }
+  messages[targetMessage] = {
+    ...message,
+    content: message.content.map((block, index) => {
+      if (index !== targetBlock || !isAnthropicBlock(block)) return block;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        return { ...block, text: block.text.slice(0, Math.floor(longest / 2)) };
+      }
+      if (block.type === 'tool_result' && typeof block.content === 'string') {
+        return { ...block, content: block.content.slice(0, Math.floor(longest / 2)) };
+      }
+      return block;
+    }),
+  };
+  return true;
+}
+
+function compactAnthropicGroup(
+  group: AnthropicConversationMessage[],
+  budget: number,
+): AnthropicConversationMessage[] {
+  const compact = group.map(compactAnthropicMessage);
+  if (JSON.stringify(compact).length <= budget) return compact;
+
+  let toolAssistantIndex = -1;
+  for (let index = compact.length - 1; index >= 0; index -= 1) {
+    if (hasAnthropicToolUse(compact[index])) {
+      toolAssistantIndex = index;
+      break;
+    }
+  }
+  if (toolAssistantIndex >= 0) {
+    const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user' as const, content: '' };
+    const assistant = compact[toolAssistantIndex];
+    const toolResult = compact.slice(toolAssistantIndex + 1).find(isAnthropicToolResult);
+    if (!assistant.content || !Array.isArray(assistant.content) || !toolResult || !Array.isArray(toolResult.content)) {
+      return [user];
+    }
+    let uses = assistant.content.filter((block) => isAnthropicBlock(block) && block.type === 'tool_use');
+    const results = toolResult.content.filter((block) => isAnthropicBlock(block) && block.type === 'tool_result');
+    const buildExchange = (): AnthropicConversationMessage[] => {
+      const ids = new Set(uses.map((block) => isAnthropicBlock(block) ? block.id : null));
+      return [
+        user,
+        { ...assistant, content: uses },
+        { ...toolResult, content: results.filter((block) => isAnthropicBlock(block) && ids.has(block.tool_use_id)) },
+      ];
+    };
+    let selected = buildExchange();
+    while (JSON.stringify(selected).length > budget && uses.length > 1) {
+      uses = uses.slice(-1);
+      selected = buildExchange();
+    }
+    while (JSON.stringify(selected).length > budget && shrinkLongestAnthropicContent(selected)) {
+      // Preserve tool_use/tool_result ids while reducing their text payloads.
+    }
+    if (JSON.stringify(selected).length > budget && uses.length === 1 && isAnthropicBlock(uses[0])) {
+      const use = uses[0];
+      const id = typeof use.id === 'string' ? use.id.slice(0, 64) : '';
+      selected = selected.map((message) => {
+        if (message.role === 'assistant' && Array.isArray(message.content)) {
+          return { ...message, content: message.content.map((block) => isAnthropicBlock(block) && block.type === 'tool_use' ? { ...block, id } : block) };
+        }
+        if (message.role === 'user' && Array.isArray(message.content)) {
+          return { ...message, content: message.content.map((block) => isAnthropicBlock(block) && block.type === 'tool_result' ? { ...block, tool_use_id: id } : block) };
+        }
+        return message;
+      });
+    }
+    return selected;
+  }
+
+  const user = compact[0]?.role === 'user' ? compact[0] : { role: 'user' as const, content: '' };
+  const assistant = [...compact].reverse().find((message) => message.role === 'assistant');
+  const selected = assistant ? [user, assistant] : [user];
+  while (JSON.stringify(selected).length > budget && shrinkLongestAnthropicContent(selected)) {
+    // Keep the latest user/assistant text within the remaining budget.
+  }
+  return JSON.stringify(selected).length > budget ? [user] : selected;
+}
+
+function fitAnthropicConversation(
+  conversation: AnthropicConversationMessage[],
+  budget: number,
+): AnthropicConversationMessage[] {
+  const groups: AnthropicConversationMessage[][] = [];
+  for (let index = 0; index < conversation.length;) {
+    const item = conversation[index];
+    if (isAnthropicToolResult(item)) {
+      groups.push([item]);
+      index += 1;
+      continue;
+    }
+    const group = [item];
+    index += 1;
+    while (index < conversation.length && conversation[index].role === 'assistant') {
+      const assistant = conversation[index];
+      group.push(assistant);
+      index += 1;
+      if (hasAnthropicToolUse(assistant) && index < conversation.length && isAnthropicToolResult(conversation[index])) {
+        group.push(conversation[index]);
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    groups.push(group);
+  }
+
+  let remaining = budget;
+  const selected: AnthropicConversationMessage[] = [];
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index];
+    const size = JSON.stringify(group).length;
+    if (size <= remaining) {
+      selected.unshift(...group);
+      remaining -= size;
+      continue;
+    }
+    selected.unshift(...compactAnthropicGroup(group, Math.max(0, remaining)));
+    break;
+  }
+  return selected;
 }
 
 const APPROVAL_REQUIRED_TOOLS = new Set<string>([
@@ -250,28 +617,57 @@ function safeToolPart(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'tool';
 }
 
+function assertToolDefinitions(definitions: AgentTool[], provider: LLMConfig['provider']): void {
+  if (definitions.length > MAX_TOTAL_TOOL_DEFINITIONS) {
+    throw new Error(`Agent tool definitions exceed ${MAX_TOTAL_TOOL_DEFINITIONS} tools`);
+  }
+  const payloadChars = JSON.stringify(definitions).length;
+  const payloadLimit = provider === 'local' ? MAX_LOCAL_TOOL_PAYLOAD_CHARS : MAX_TOTAL_TOOL_PAYLOAD_CHARS;
+  if (payloadChars > payloadLimit) {
+    throw new Error(`Agent tool definitions exceed ${payloadLimit} characters for ${provider} context`);
+  }
+}
+
 async function resolveTools(
   context: AgentToolContext,
-  signal?: AbortSignal,
-): Promise<{ definitions: AgentTool[]; mcpTools: MCPToolRegistry }> {
+  signal: AbortSignal | undefined,
+  provider: LLMConfig['provider'],
+): Promise<{ definitions: AgentTool[]; mcpTools: MCPToolRegistry; clients: HttpMCPClient[] }> {
   const mcpTools: MCPToolRegistry = new Map();
   const definitions: AgentTool[] = [];
-  const clients = await connectHttpMcpServers(context.mcpServers ?? [], signal);
-  for (const client of clients) {
-    for (const tool of client.tools) {
-      const callName = `mcp__${safeToolPart(client.server.id)}__${safeToolPart(tool.name)}`;
-      mcpTools.set(callName, { client, tool });
-      definitions.push({
-        type: 'function',
-        function: {
-          name: callName,
-          description: `[MCP: ${client.server.name}] ${tool.description ?? tool.name}`,
-          parameters: tool.inputSchema as JsonSchema,
-        },
-      });
+  const clients: HttpMCPClient[] = [];
+  for (const server of (context.mcpServers ?? []).filter((item) => item.type === 'http')) {
+    try {
+      const connected = await connectHttpMcpServers([server], signal);
+      clients.push(...connected);
+    } catch {
+      // One offline or malformed server must not disable the remaining agent.
+      continue;
     }
   }
-  return { definitions: [...TOOL_DEFINITIONS, ...definitions], mcpTools };
+  try {
+    for (const client of clients) {
+      for (const tool of client.tools) {
+        const callName = `mcp__${mcpTools.size}__${safeToolPart(tool.name).slice(0, 40)}`;
+        mcpTools.set(callName, { client, tool });
+        definitions.push({
+          type: 'function',
+          function: {
+            name: callName,
+            description: `[MCP: ${redactManifestText(client.server.name)}] ${tool.description ?? tool.name}`,
+            parameters: tool.inputSchema as JsonSchema,
+          },
+        });
+        assertToolDefinitions([...TOOL_DEFINITIONS, ...definitions], provider);
+      }
+    }
+    const allDefinitions = [...TOOL_DEFINITIONS, ...definitions];
+    assertToolDefinitions(allDefinitions, provider);
+    return { definitions: allDefinitions, mcpTools, clients };
+  } catch (error) {
+    await Promise.allSettled(clients.map((client) => client.close()));
+    throw error;
+  }
 }
 
 async function executeTool(
@@ -282,7 +678,8 @@ async function executeTool(
 ): Promise<string> {
   const mcpTool = mcpTools?.get(name);
   const requiresApproval = APPROVAL_REQUIRED_TOOLS.has(name) || Boolean(mcpTool);
-  if (requiresApproval && context.requestApproval) {
+  if (requiresApproval) {
+    if (!context.requestApproval) return `Tool call requires approval: ${name}`;
     const approved = await abortable(
       context.requestApproval({ name, args }),
       context.signal,
@@ -296,13 +693,13 @@ async function executeTool(
   return abortable((async () => {
     switch (name as ToolName) {
       case 'exec_privileged':
-        return context.execPrivileged(String(args.command ?? ''));
+        return context.execPrivileged(String(args.command ?? ''), { signal: context.signal });
       case 'run_termux':
-        return context.runTermux(String(args.command ?? ''));
+        return context.runTermux(String(args.command ?? ''), { signal: context.signal });
       case 'check_toolchain':
-        return context.checkToolchain();
+        return context.checkToolchain({ signal: context.signal });
       case 'install_tool':
-        return context.installTool(String(args.tool_id ?? ''));
+        return context.installTool(String(args.tool_id ?? ''), { signal: context.signal });
       case 'xposed_status':
         return context.xposedStatus();
       case 'toggle_hook':
@@ -310,9 +707,10 @@ async function executeTool(
       case 'frida_control':
         return context.fridaControl(
           (args.action as 'start' | 'stop' | 'status') ?? 'status',
+          { signal: context.signal },
         );
       case 'analyze_so':
-        return context.analyzeSo(String(args.path ?? ''));
+        return context.analyzeSo(String(args.path ?? ''), { signal: context.signal });
       default:
         return `Unknown tool: ${String(name)}`;
     }
@@ -320,11 +718,11 @@ async function executeTool(
 }
 
 function normalizeBaseUrl(baseUrl: string, provider: LLMConfig['provider']): string {
-  const trimmed = baseUrl.replace(/\/+$/, '');
-  if (provider === 'anthropic') {
-    return trimmed || 'https://api.anthropic.com';
-  }
-  return trimmed || 'https://api.openai.com/v1';
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const fallback = provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
+  const value = trimmed || fallback;
+  parseHttpUrl(value, 'LLM base URL');
+  return value;
 }
 
 interface OpenAIToolCall {
@@ -343,25 +741,32 @@ export async function runAgentChat(
   options: { maxRounds?: number; skills?: AgentSkill[]; signal?: AbortSignal } = {},
 ): Promise<string> {
   const maxRounds = options.maxRounds ?? 6;
-  const signal = options.signal;
+  const signal = options.signal ?? context.signal;
   throwIfAborted(signal);
   const base = normalizeBaseUrl(llm.baseUrl, llm.provider);
-  const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
-  const skillText = (options.skills ?? [])
-    .filter((skill) => skill.content.trim())
-    .slice(0, 8)
-    .map((skill) => `## Skill: ${skill.name}\n${skill.description ? `${skill.description}\n` : ''}${skill.content.slice(0, MAX_SKILL_CHARS)}`)
-    .join('\n\n');
-  const system = [baseSystem, skillText ? `# User-provided agent skills\n${skillText}` : '']
-    .filter(Boolean)
-    .join('\n\n');
-  const toolContext = { ...context, signal: signal ?? context.signal };
-  const { definitions, mcpTools } = await resolveTools(toolContext, signal);
-
-  if (llm.provider === 'anthropic') {
-    return runAnthropicChat(base, llm, boundedMessages(messages), system, toolContext, maxRounds, signal, definitions, mcpTools);
+  const toolContext = { ...context, signal };
+  let clients: HttpMCPClient[] = [];
+  try {
+    const resolved = await resolveTools(toolContext, signal, llm.provider);
+    clients = resolved.clients;
+    assertToolDefinitions(resolved.definitions, llm.provider);
+    const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
+    const toolPayloadChars = JSON.stringify(resolved.definitions).length;
+    const baseBudget = llm.provider === 'local' ? LOCAL_CONTEXT_CHARS : MAX_TOTAL_CONTEXT_CHARS;
+    const contextBudget = Math.max(
+      2_000,
+      baseBudget - toolPayloadChars - (llm.provider === 'local' ? 2_048 : 0),
+    );
+    const system = buildSystemPrompt(baseSystem, options.skills)
+      .slice(0, Math.max(0, Math.floor(contextBudget / 2)));
+    const bounded = boundedMessages(messages, Math.max(0, contextBudget - system.length));
+    if (llm.provider === 'anthropic') {
+      return await runAnthropicChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
+    }
+    return await runOpenAIChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
+  } finally {
+    await Promise.allSettled(clients.map((client) => client.close()));
   }
-  return runOpenAIChat(base, llm, boundedMessages(messages), system, toolContext, maxRounds, signal, definitions, mcpTools);
 }
 
 async function runOpenAIChat(
@@ -374,11 +779,13 @@ async function runOpenAIChat(
   signal?: AbortSignal,
   toolDefinitions: AgentTool[] = TOOL_DEFINITIONS,
   mcpTools?: MCPToolRegistry,
+  contextBudget = MAX_TOTAL_CONTEXT_CHARS,
 ): Promise<string> {
   const history: Array<Record<string, unknown>> = [
     ...(system ? [{ role: 'system', content: system }] : []),
     ...messages.map((message) => ({ role: message.role, content: message.content })),
   ];
+  const toolOutputBudget = Math.min(MAX_TOOL_OUTPUT_CHARS, Math.max(1_000, Math.floor(contextBudget / 4)));
 
   for (let round = 0; round < maxRounds; round += 1) {
     throwIfAborted(signal);
@@ -390,7 +797,7 @@ async function runOpenAIChat(
       },
       body: JSON.stringify({
         model: llm.model,
-        messages: history,
+        messages: fitOpenAIHistory(history, contextBudget),
         tools: toolDefinitions,
         tool_choice: 'auto',
       }),
@@ -399,7 +806,7 @@ async function runOpenAIChat(
     });
 
     if (!response.ok) {
-      throw new Error(`LLM error ${response.status}: ${response.text}`);
+      throw new Error(`LLM error ${response.status}: ${response.text.slice(0, 500)}`);
     }
 
     const data = JSON.parse(response.text) as {
@@ -424,15 +831,18 @@ async function runOpenAIChat(
       tool_calls: toolCalls,
     });
 
-    for (const call of toolCalls) {
-      const name = call.function.name as ToolName;
+    for (let index = 0; index < toolCalls.length; index += 1) {
+      const call = toolCalls[index];
+      const name = typeof call.function?.name === 'string' ? call.function.name : 'unknown';
       let args: Record<string, unknown>;
       try {
-        args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+        args = asToolArgs(JSON.parse(call.function?.arguments || '{}') as unknown);
       } catch {
         args = {};
       }
-      const output = truncateToolOutput(await executeTool(name, args, context, mcpTools));
+      const output = index >= MAX_TOOL_CALLS_PER_ROUND
+        ? 'Tool call rejected: per-turn tool-call limit reached'
+        : truncateToolOutput(await executeTool(name, args, context, mcpTools), toolOutputBudget);
       history.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -454,6 +864,7 @@ async function runAnthropicChat(
   signal?: AbortSignal,
   toolDefinitions: AgentTool[] = TOOL_DEFINITIONS,
   mcpTools?: MCPToolRegistry,
+  contextBudget = MAX_TOTAL_CONTEXT_CHARS,
 ): Promise<string> {
   let conversation: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> =
     messages
@@ -468,6 +879,7 @@ async function runAnthropicChat(
     description: tool.function.description,
     input_schema: tool.function.parameters,
   }));
+  const toolOutputBudget = Math.min(MAX_TOOL_OUTPUT_CHARS, Math.max(1_000, Math.floor(contextBudget / 4)));
 
   for (let round = 0; round < maxRounds; round += 1) {
     throwIfAborted(signal);
@@ -483,14 +895,14 @@ async function runAnthropicChat(
         max_tokens: 2048,
         ...(system ? { system } : {}),
         tools,
-        messages: conversation,
+        messages: fitAnthropicConversation(conversation, contextBudget - (system?.length ?? 0)),
       }),
       timeoutMs: 120_000,
       signal,
     });
 
     if (!response.ok) {
-      throw new Error(`Anthropic error ${response.status}: ${response.text}`);
+      throw new Error(`Anthropic error ${response.status}: ${response.text.slice(0, 500)}`);
     }
 
     const data = JSON.parse(response.text) as {
@@ -518,22 +930,27 @@ async function runAnthropicChat(
       { role: 'assistant', content: blocks },
     ];
 
-    const results = toolUses.map((use) => ({
-      id: use.id,
-      output: executeTool(use.name, use.input ?? {}, context, mcpTools),
-    }));
+    const results: Array<{ id: string; output: string }> = [];
+    for (let index = 0; index < toolUses.length; index += 1) {
+      const use = toolUses[index];
+      const output = index >= MAX_TOOL_CALLS_PER_ROUND
+        ? 'Tool call rejected: per-turn tool-call limit reached'
+        : truncateToolOutput(
+          await executeTool(use.name, asToolArgs(use.input), context, mcpTools),
+          toolOutputBudget,
+        );
+      results.push({ id: use.id, output });
+    }
 
     conversation = [
       ...conversation,
       {
         role: 'user',
-        content: await Promise.all(
-          results.map(async (item) => ({
-            type: 'tool_result',
-            tool_use_id: item.id,
-            content: truncateToolOutput(await item.output),
-          })),
-        ),
+        content: results.map((item) => ({
+          type: 'tool_result',
+          tool_use_id: item.id,
+          content: item.output,
+        })),
       },
     ];
   }

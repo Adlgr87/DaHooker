@@ -4,10 +4,12 @@
  * - Skills: agent skills stored as text in the most common formats
  *   (plain text, markdown, YAML, JSON) or imported from JSON/URL.
  * - MCP: Model Context Protocol client configuration. This build executes
- *   Streamable HTTP servers; stdio/SSE definitions can be stored for export.
- *   The public manifest is redacted and does not expose an MCP server.
+ *   Streamable HTTP servers; stdio/SSE definitions are kept only in private
+ *   app state. The public manifest is redacted and is not a configuration backup.
  * - LLM: bring-your-own-key (BYOK) configuration for any provider.
  */
+
+import { parseHttpUrl, publicServerUrl, redactManifestText } from '@/lib/urls';
 
 export type SkillFormat = 'text' | 'markdown' | 'yaml' | 'json';
 export type AgentSkillSource = 'manual' | 'json' | 'url';
@@ -159,6 +161,7 @@ export function parseMcpJson(raw: string): MCPServer[] {
     if (!url) {
       throw new Error(`MCP server "${name}" (${type}) requires a "url"`);
     }
+    parseHttpUrl(url, `MCP server "${name}" URL`);
     const headers: Record<string, string> = {};
     if (typeof record.headers === 'object' && record.headers !== null) {
       for (const [key, value] of Object.entries(record.headers)) {
@@ -188,34 +191,12 @@ export function skillToMarkdown(skill: AgentSkill): string {
 }
 
 /** Build a public, secret-free agent manifest. */
-function publicServerUrl(value?: string): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    url.username = '';
-    url.password = '';
-    url.search = '';
-    url.hash = '';
-    return url.toString();
-  } catch {
-    return null;
-  }
-}
-
-export function redactManifestText(value: string): string {
-  return value.replace(/https?:\/\/[^\s<>"']+/gi, (match) => {
-    const trailing = match.match(/[),.;!?]+$/)?.[0] ?? '';
-    const raw = trailing ? match.slice(0, -trailing.length) : match;
-    return `${publicServerUrl(raw) ?? '[redacted-url]'}${trailing}`;
-  });
-}
-
 export function buildAgentManifest(state: AgentState): Record<string, unknown> {
   return {
     name: 'DaHooker',
     type: 'agent',
     description:
-      'Android toolkit for Xposed/LSPosed hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
+      'Android toolkit for self-process Xposed/LSPosed hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
     version: '1.1.0',
     url: typeof window !== 'undefined' ? window.location.origin : '',
     endpoints: {
@@ -231,7 +212,7 @@ export function buildAgentManifest(state: AgentState): Record<string, unknown> {
         byok: true,
         providers: ['openai', 'anthropic', 'huggingface', 'local', 'custom'],
         configured: state.llm !== null,
-        model: state.llm?.model ?? null,
+        model: state.llm ? redactManifestText(state.llm.model) : null,
       },
       skills: {
         formats: SKILL_FORMATS,

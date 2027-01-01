@@ -17,7 +17,10 @@ export function AppHeader() {
   const location = useLocation();
   const isActive = (to: string) => {
     const [path, query = ''] = to.split('?');
-    return location.pathname === path && (!query || location.search === `?${query}`);
+    if (location.pathname !== path) return false;
+    if (to === '/settings') return location.search !== '?tab=llm';
+    if (to === '/settings?tab=llm') return location.search === '?tab=llm';
+    return !query || location.search === `?${query}`;
   };
 
   return (
@@ -44,7 +47,7 @@ export function AppHeader() {
               size="sm"
               variant={isActive(link.to) ? 'secondary' : 'ghost'}
             >
-              <Link to={link.to}>
+              <Link to={link.to} aria-current={isActive(link.to) ? 'page' : undefined}>
                 {link.label === 'AI' && <Sparkles className="size-4" aria-hidden="true" />}
                 {link.label}
               </Link>
@@ -80,7 +83,7 @@ export function AppHeader() {
                 className="justify-start"
                 onClick={() => setOpen(false)}
               >
-                <Link to={link.to}>
+                <Link to={link.to} aria-current={isActive(link.to) ? 'page' : undefined}>
                   {link.label === 'AI' && <Sparkles className="size-4" aria-hidden="true" />}
                   {link.label}
                 </Link>

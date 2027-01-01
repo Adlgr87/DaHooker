@@ -1,12 +1,12 @@
 /**
- * Device toolchain definitions for JsxposedX Web.
+ * Device toolchain definitions for DaHooker.
  *
- * Every entry has a real `check` command (run through the privileged shell)
- * and a real `install` command. `target` tells the UI where the tool lives:
+ * Every entry has a real `check` command and a real `install` command. `target`
+ * tells the UI where the tool lives:
  * - `device`: installed on the Android system / /data/local/tmp (frida-server,
- *   magisk, lspctl, adb, busybox).
- * - `termux`: installed inside the Termux prefix (apktool, jadx, aapt,
- *   zipalign, apksigner, git, python).
+ *   magisk, lspctl, termux).
+ * - `termux`: installed inside the Termux prefix (frida-tools, adb, busybox,
+ *   apktool, jadx, android-tools, git, python, binutils, llama-cpp, rizin).
  */
 
 export type ToolTarget = 'device' | 'termux';
@@ -36,16 +36,16 @@ export const TOOLS: ToolDefinition[] = [
     target: 'device',
     check: 'netstat -tln 2>/dev/null | grep -q 27042 && echo running || ls /data/local/tmp/frida-server',
     install:
-      'ARCH=$(getprop ro.product.cpu.abi); case "$ARCH" in arm64*) A=arm64;; armeabi*) A=arm;; x86_64) A=x64;; x86) A=x86;; *) A=arm64;; esac; VER=17.1.2; curl -L -o /data/local/tmp/frida-server-$VER-$A.xz https://github.com/frida/frida/releases/download/$VER/frida-server-$VER-android-$A.xz && xz -d /data/local/tmp/frida-server-$VER-$A.xz && mv /data/local/tmp/frida-server-$VER-$A /data/local/tmp/frida-server && chmod 755 /data/local/tmp/frida-server',
+      'set -e; ARCH=$(getprop ro.product.cpu.abi); case "$ARCH" in arm64*) A=arm64; H=fb362c48723f378352b6610b0f3df7ba8ae8350a162535b5941fe23e6bc1c8f5;; armeabi*) A=arm; H=d9565ca77a02de876ade4f6bbe4594f891a110bb494fa676d4d05bdd0467642c;; x86_64) A=x86_64; H=ba11051a5f7e1ea5b801c5ee940cf156f28682d13b3fbc0ed3fe6f24603df35e;; x86) A=x86; H=7e13894acf798b737c103230d129f231bb577f802a7518796e90373af4f56e72;; *) echo "Unsupported ABI: $ARCH" >&2; exit 1;; esac; [ -n "$H" ] || { echo "No pinned Frida server for $A" >&2; exit 1; }; VER=17.32.3; FILE=/data/local/tmp/frida-server-$VER-$A.xz; curl -fL --retry 3 -o "$FILE" "https://github.com/frida/frida/releases/download/$VER/frida-server-$VER-android-$A.xz"; printf "%s  %s\\n" "$H" "$FILE" | sha256sum -c -; xz -dc "$FILE" > /data/local/tmp/frida-server.tmp; chmod 755 /data/local/tmp/frida-server.tmp; mv /data/local/tmp/frida-server.tmp /data/local/tmp/frida-server; rm -f "$FILE"',
   },
   {
     id: 'frida-ps',
     name: 'frida-tools',
     description: 'Frida client CLI (frida-ps, frida, frida-trace) inside Termux.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/frida-ps 2>/dev/null',
-    install: 'pkg install -y python && pip install frida-tools frida==17.1.2',
-    termuxPackage: 'frida-tools',
+    check: 'command -v frida-ps',
+    install: 'pkg install -y frida && command -v frida-ps',
+    termuxPackage: 'frida',
     termuxBinary: 'frida-ps',
   },
   {
@@ -53,7 +53,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'adb',
     description: 'Android Debug Bridge client inside Termux.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/adb 2>/dev/null',
+    check: 'command -v adb',
     install: 'pkg install -y android-tools',
     termuxPackage: 'android-tools',
     termuxBinary: 'adb',
@@ -79,7 +79,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'busybox',
     description: 'Swiss-army binaries used by many hooking scripts.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/busybox 2>/dev/null',
+    check: 'command -v busybox',
     install: 'pkg install -y busybox',
     termuxPackage: 'busybox',
     termuxBinary: 'busybox',
@@ -97,7 +97,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'apktool',
     description: 'Decode and rebuild APK resources.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/apktool 2>/dev/null',
+    check: 'command -v apktool',
     install: 'pkg install -y apktool',
     termuxPackage: 'apktool',
     termuxBinary: 'apktool',
@@ -107,7 +107,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'jadx',
     description: 'Dex-to-Java decompiler.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/jadx 2>/dev/null',
+    check: 'command -v jadx',
     install: 'pkg install -y jadx',
     termuxPackage: 'jadx',
     termuxBinary: 'jadx',
@@ -117,7 +117,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'aapt / aapt2 / zipalign / apksigner',
     description: 'Android build tools (package android-tools).',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/aapt 2>/dev/null',
+    check: 'command -v aapt',
     install: 'pkg install -y android-tools',
     termuxPackage: 'android-tools',
     termuxBinary: 'aapt',
@@ -127,7 +127,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'git',
     description: 'Version control for scripts and modules.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/git 2>/dev/null',
+    check: 'command -v git',
     install: 'pkg install -y git',
     termuxPackage: 'git',
     termuxBinary: 'git',
@@ -137,7 +137,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'python',
     description: 'Python runtime for scripting and automation.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/python 2>/dev/null',
+    check: 'command -v python',
     install: 'pkg install -y python',
     termuxPackage: 'python',
     termuxBinary: 'python',
@@ -147,7 +147,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'binutils (readelf/objdump/nm/strings)',
     description: 'ELF analysis tools used by the SO Analysis viewer.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/readelf 2>/dev/null',
+    check: 'command -v readelf',
     install: 'pkg install -y binutils',
     termuxPackage: 'binutils',
     termuxBinary: 'readelf',
@@ -157,7 +157,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'llama.cpp',
     description: 'Local GGUF inference server (llama-server) on 127.0.0.1:8080.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/llama-server 2>/dev/null',
+    check: 'command -v llama-server',
     install: 'pkg install -y llama-cpp curl',
     termuxPackage: 'llama-cpp',
     termuxBinary: 'llama-server',
@@ -167,7 +167,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'rizin',
     description: 'Modern reverse-engineering framework with disassembler and analysis CLI.',
     target: 'termux',
-    check: 'ls /data/data/com.termux/files/usr/bin/rizin 2>/dev/null',
+    check: 'command -v rizin',
     install: 'pkg install -y rizin',
     termuxPackage: 'rizin',
     termuxBinary: 'rizin',

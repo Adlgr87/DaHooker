@@ -7,7 +7,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
 ## Current capabilities
 
 - **Root + Shizuku**
-  - Root verification with `su -c id`.
+  - Root verification with the device's supported `su` syntax.
   - Shizuku permission flow and privileged process execution.
   - Normal-shell fallback when neither root nor Shizuku is available.
   - Concurrent stdout/stderr capture, timeouts, output limits, and shell-quoted arguments.
@@ -26,6 +26,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
   - API keys stored in Keystore-backed secure storage on Android.
   - Saved agent skills, bounded context/tool output, cancellation of agent/HTTP waits and privileged child processes, and approval dialogs for privileged or state-changing tools.
   - Local GGUF download from Hugging Face and `llama-server` startup on `127.0.0.1:8080`.
+  - Optional publisher-provided SHA-256 verification before a downloaded GGUF replaces the final model file.
 - **MCP**
   - Streamable HTTP MCP client with initialization, session headers, tool discovery, tool calls, and approval.
   - SSE/stdio definitions can be stored/exported but are not executed by this build.
@@ -146,12 +147,18 @@ npm run android:apk
 
 ## Verification status
 
-The project has automated tests for MCP HTTP behavior, Anthropic tool blocks, manifest redaction, and local-model command safety. Android packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing.
+The current branch passes the automated gate: TypeScript, ESLint, Vitest (6 files, 17 tests), and the production web build. Android debug packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing. The default legacy Xposed release variant also builds with R8; release APKs are unsigned because this repository does not contain a release keystore, while the debug APK is signed with the local Android debug key.
 
-Runtime behavior for root, Shizuku, Xposed, Termux, Frida, and local inference must still be validated on a physical Android device. No device was attached during the latest automated verification.
+Runtime smoke coverage was repeated on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project, and Settings rendered without an app crash; the Project AI tab was opened and left without a stale approval dialog. Screenshots, DOM evidence, logcat, and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
+
+Production dependency audit and Gitleaks are clean. A broad `semgrep --config auto` scan is not clean: it reports existing patterns such as console format strings, the exported launcher activity, `ProcessBuilder` call sites, and path helpers; those findings are not treated as a passing release gate.
+
+PR #4 is merged. This follow-up addresses the remaining Cubic review findings, including cancellation state, history/tool-context bounds, MCP cleanup, native request/process handling, local-model failure cleanup, and URL redaction. PR #2 remains open until the owner confirms that the merged work supersedes it.
 
 ## Limitations
 
+- Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. The AVD smoke does not substitute for those device-specific checks.
+- The libxposed API 102 release variant was not rebuilt in this follow-up and remains **NO MEDIDO**; the default legacy variant was built with R8.
 - MCP SSE/stdio transports are configuration-only in this build.
 - The Xposed module is a self-process hook lab. It intentionally returns early for every package except `com.jsxposedx.web`; third-party app injection is not implemented.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
@@ -162,4 +169,8 @@ Runtime behavior for root, Shizuku, Xposed, Termux, Frida, and local inference m
 
 ## License
 
-No project-wide license file is currently present. Add one before redistributing binaries or third-party integrations. External tools keep their own licenses; GPL components such as MobSF or objection should remain external processes unless the distribution model is compatible.
+DaHooker is licensed under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/).
+
+Anyone may use, study, modify, and distribute DaHooker for noncommercial purposes. Commercial use requires a separate commercial license from the copyright holder. See [LICENSE](LICENSE) for the full terms.
+
+External tools keep their own licenses; GPL components such as MobSF or objection should remain external processes unless the distribution model is compatible.

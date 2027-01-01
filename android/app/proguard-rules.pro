@@ -16,9 +16,10 @@
 -keep class com.jsxposedx.privileges.** { *; }
 -keep class com.jsxposedx.xposed.** { *; }
 
-# Xposed APIs are provided by the hooked runtime and are compileOnly here.
+# Xposed APIs are provided by the active framework at runtime.
 -dontwarn de.robv.android.xposed.**
 -dontwarn io.github.libxposed.api.**
+-dontwarn io.github.libxposed.annotation.**
 
 # Uncomment this to preserve the line number information for
 # debugging stack traces.

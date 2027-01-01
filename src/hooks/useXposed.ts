@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 
+import { createOperationId } from '@/lib/operation';
 import {
   XposedStatus,
   type FrameworkInfo,
@@ -27,10 +28,15 @@ export function useXposed() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const configRef = useRef<XposedConfig>({});
+  const configQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingWritesRef = useRef(0);
+  const configVersionRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!isNative) return null;
+    const version = configVersionRef.current;
     try {
+      await configQueueRef.current;
       const [detected, moduleState, savedConfig] = await Promise.all([
         XposedStatus.detectFrameworks(),
         XposedStatus.getState(),
@@ -38,10 +44,12 @@ export function useXposed() {
       ]);
       setFrameworks(detected.frameworks);
       setState(moduleState);
-      setConfigState(savedConfig.config ?? {});
-      configRef.current = savedConfig.config ?? {};
+      if (version === configVersionRef.current) {
+        setConfigState(savedConfig.config ?? {});
+        configRef.current = savedConfig.config ?? {};
+      }
       setError(null);
-      return { frameworks: detected.frameworks, state: moduleState, config: savedConfig.config ?? {} };
+      return { frameworks: detected.frameworks, state: moduleState, config: configRef.current };
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read device state');
       return null;
@@ -49,34 +57,44 @@ export function useXposed() {
   }, [isNative]);
 
   const saveConfig = useCallback(
-    async (next: XposedConfig) => {
+    (nextOrUpdater: XposedConfig | ((current: XposedConfig) => XposedConfig)) => {
+      pendingWritesRef.current += 1;
+      configVersionRef.current += 1;
       setBusy(true);
-      try {
-        await XposedStatus.setConfig({ config: next });
-        configRef.current = next;
-        setConfigState(next);
-        return true;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Could not save config');
-        return false;
-      } finally {
-        setBusy(false);
-      }
+      setError(null);
+      const task = configQueueRef.current.then(async () => {
+        try {
+          const next = typeof nextOrUpdater === 'function'
+            ? nextOrUpdater(configRef.current)
+            : nextOrUpdater;
+          await XposedStatus.setConfig({ config: next });
+          configRef.current = next;
+          setConfigState(next);
+          return true;
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Could not save config');
+          return false;
+        } finally {
+          pendingWritesRef.current -= 1;
+          if (pendingWritesRef.current === 0) setBusy(false);
+        }
+      });
+      configQueueRef.current = task.then(() => undefined, () => undefined);
+      return task;
     },
     [],
   );
 
   const toggle = useCallback(
     async (key: keyof XposedConfig) => {
-      const current = configRef.current;
-      const next: XposedConfig = { ...current, [key]: !current[key] };
-      return saveConfig(next);
+      if (key === 'hideApps' || key === 'modifiedVersion') return false;
+      return saveConfig((current) => ({ ...current, [key]: !current[key] }));
     },
     [saveConfig],
   );
 
   const updateConfig = useCallback(
-    async (partial: Partial<XposedConfig>) => saveConfig({ ...configRef.current, ...partial }),
+    async (partial: Partial<XposedConfig>) => saveConfig((current) => ({ ...current, ...partial })),
     [saveConfig],
   );
 
@@ -104,28 +122,27 @@ export function useXposed() {
     command: string,
     options: { waitForResult?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
   ) => {
-    const executionId = crypto.randomUUID();
     const signal = options.signal;
+    if (signal?.aborted) return null;
+    const operationId = signal ? createOperationId('termux') : undefined;
+    const onAbort = () => {
+      if (operationId) void XposedStatus.cancelOperation({ operationId }).catch(() => undefined);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const pending = XposedStatus.runInTermux({
+      return await XposedStatus.runInTermux({
         command,
         waitForResult: options.waitForResult,
         timeoutMs: options.timeoutMs,
-        executionId,
+        operationId,
       });
-      const onAbort = () => {
-        void XposedStatus.cancelTermux({ executionId }).catch(() => undefined);
-      };
-      if (signal?.aborted) onAbort();
-      else signal?.addEventListener('abort', onAbort, { once: true });
-      try {
-        return await pending;
-      } finally {
-        signal?.removeEventListener('abort', onAbort);
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Termux execution failed');
-      return null;
+      if (signal?.aborted) return null;
+      const message = err instanceof Error ? err.message : 'Termux execution failed';
+      setError(message);
+      throw err instanceof Error ? err : new Error(message);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
   }, []);
 

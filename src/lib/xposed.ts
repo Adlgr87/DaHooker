@@ -58,9 +58,9 @@ export interface XposedStatusPlugin {
     command: string;
     waitForResult?: boolean;
     timeoutMs?: number;
-    executionId?: string;
+    operationId?: string;
   }): Promise<TermuxResult>;
-  cancelTermux(options: { executionId: string }): Promise<void>;
+  cancelOperation(options: { operationId: string }): Promise<void>;
 }
 
 const xposedStatusWeb: XposedStatusPlugin = {
@@ -85,7 +85,7 @@ const xposedStatusWeb: XposedStatusPlugin = {
   async runInTermux() {
     throw new Error('Termux requires the native Android app.');
   },
-  async cancelTermux() {
+  async cancelOperation() {
     throw new Error('Termux requires the native Android app.');
   },
 };

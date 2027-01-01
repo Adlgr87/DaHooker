@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runAgentChat, type AgentToolContext } from '@/lib/agentTools';
 import { buildAgentManifest, type AgentState, type LLMConfig } from '@/lib/agentTypes';
+import { redactManifestText } from '@/lib/urls';
 
 const llm: LLMConfig = {
   provider: 'anthropic',
@@ -57,6 +58,39 @@ describe('runAgentChat', () => {
       { type: 'tool_result', tool_use_id: 'tool-1', content: 'frida-server: installed' },
     ]);
   });
+
+  it('fails closed when a privileged tool has no approval handler', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'call-1',
+              type: 'function',
+              function: { name: 'exec_privileged', arguments: '{"command":"id"}' },
+            }],
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ message: { content: 'Approval is required.' } }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    const execPrivileged = vi.fn(async () => 'should not run');
+
+    await expect(runAgentChat(
+      { ...llm, provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
+      [{ role: 'user', content: 'run id' }],
+      { ...context, execPrivileged },
+    )).resolves.toBe('Approval is required.');
+
+    expect(execPrivileged).not.toHaveBeenCalled();
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(secondBody.messages.at(-1)?.content).toContain('requires approval');
+  });
 });
 
 describe('buildAgentManifest', () => {
@@ -86,7 +120,20 @@ describe('buildAgentManifest', () => {
     expect(manifest).not.toContain('url-secret');
     expect(manifest).not.toContain('private-skill-content');
     expect(manifest).toContain('Private skill');
-    expect(manifest).toContain('https://example.test/mcp');
+    expect(manifest).toContain('https://example.test');
+    expect(manifest).not.toContain('/mcp');
+    expect(manifest).not.toContain('user:pass');
+  });
+});
+
+describe('redactManifestText', () => {
+  it('redacts URI schemes that do not use //', () => {
+    expect(redactManifestText('data:text/plain,secret')).not.toContain('secret');
+    expect(redactManifestText('https:example.com?token=secret')).not.toContain('token');
+    expect(redactManifestText('ssh:user:pass@example.test')).not.toContain('user:pass');
+    expect(redactManifestText('https://example.test/path with?token=secret')).not.toContain('secret');
+    expect(redactManifestText('https://example.test/path with?token=secret')).not.toContain('with?token');
+    expect(redactManifestText('See https://example.test/path for details.')).toBe('See https://example.test for details.');
   });
 
   it('redacts URL credentials and query tokens from every exported metadata field', () => {

@@ -40,7 +40,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class ModernHook extends XposedModule {
 
-    private static final String TAG = "JsxposedXWeb102";
+    private static final String TAG = "DaHooker102";
     private static final String PACKAGE = "com.jsxposedx.web";
     private File appFilesDir;
     private final Map<Activity, View> overlays = new WeakHashMap<>();
@@ -241,14 +241,14 @@ public class ModernHook extends XposedModule {
                 String lower = host.toLowerCase();
                 if (lower.matches(".*(analytics|telemetry|crashlytics|firebase|ads|"
                     + "tracking|metrics|collect|logging|amplitude|mixpanel|segment).*")) {
-                    throw new IOException("blocked by JsxposedX Web: " + host);
+                    throw new IOException("blocked by DaHooker: " + host);
                 }
                 return chain.proceed();
             });
     }
 
     private void showTip(final Activity activity) {
-        final String text = "JsxposedX Web · hooking activo";
+        final String text = "DaHooker · hooking activo";
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && Settings.canDrawOverlays(activity)) {

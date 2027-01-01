@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useSeoMeta } from '@unhead/react';
 import {
@@ -45,42 +45,58 @@ export default function Setup() {
   const xposed = useXposed();
   const toolchain = useToolchain();
   const [checking, setChecking] = useState(false);
-  const [termuxBusy, setTermuxBusy] = useState(false);
-  const [termuxMessage, setTermuxMessage] = useState<string | null>(null);
-
-  const testTermux = async () => {
-    if (!xposed.isNative || termuxBusy) return;
-    setTermuxBusy(true);
-    setTermuxMessage(null);
-    try {
-      const result = await xposed.runInTermux('echo connected-from-dahooker');
-      if (!result) {
-        setTermuxMessage(xposed.error ?? 'Termux bridge test failed.');
-        return;
-      }
-      const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
-      setTermuxMessage(`exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`);
-    } finally {
-      setTermuxBusy(false);
-    }
-  };
+  const [bridgeTesting, setBridgeTesting] = useState(false);
+  const [bridgeResult, setBridgeResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const checksController = useRef<AbortController | null>(null);
 
   const runChecks = async () => {
+    checksController.current?.abort();
+    const controller = new AbortController();
+    checksController.current = controller;
     setChecking(true);
     try {
       await Promise.all([
         privileges.refresh(),
         xposed.refresh(),
-        toolchain.verifyAll(),
+        toolchain.verifyAll({ signal: controller.signal }),
       ]);
     } finally {
-      setChecking(false);
+      if (checksController.current === controller) setChecking(false);
+    }
+  };
+
+  const testBridge = async () => {
+    setBridgeTesting(true);
+    setBridgeResult(null);
+    try {
+      const result = await xposed.runInTermux('echo connected-from-dahooker');
+      if (!result) throw new Error('Could not reach Termux.');
+      if (result.queued) {
+        setBridgeResult({ ok: true, text: 'Command queued in Termux.' });
+        return;
+      }
+      const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+      const truncation = [
+        result.stdoutTruncated ? '[stdout truncated]' : '',
+        result.stderrTruncated ? '[stderr truncated]' : '',
+      ].filter(Boolean).join(' ');
+      setBridgeResult({
+        ok: (result.exitCode ?? -1) === 0,
+        text: [`exit=${result.exitCode ?? 'unknown'}`, output, truncation].filter(Boolean).join('\n'),
+      });
+    } catch (error) {
+      setBridgeResult({ ok: false, text: error instanceof Error ? error.message : 'Bridge test failed' });
+    } finally {
+      setBridgeTesting(false);
     }
   };
 
   useEffect(() => {
     const timer = window.setTimeout(() => void runChecks(), 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      checksController.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -95,7 +111,7 @@ export default function Setup() {
     <div className="min-h-screen bg-background">
       <AppHeader />
 
-      <main id="main-content" className="container space-y-6 py-8">
+      <main id="main-content" tabIndex={-1} className="container space-y-6 py-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <Badge variant="secondary" className="mb-3">Device readiness</Badge>
@@ -105,11 +121,20 @@ export default function Setup() {
               DaHooker degrades to an unprivileged shell when neither is available.
             </p>
           </div>
-          <Button onClick={() => void runChecks()} disabled={checking}>
+          <Button onClick={() => void runChecks()} disabled={checking || !privileges.isNative}>
             <RefreshCw className={`size-4 ${checking ? 'animate-spin' : ''}`} />
             {checking ? 'Checking…' : 'Re-check all'}
           </Button>
         </div>
+
+        {!privileges.isNative && (
+          <Alert variant="destructive">
+            <AlertTitle>Web build</AlertTitle>
+            <AlertDescription>
+              Root, Shizuku, Termux, Xposed and toolchain actions require the Android APK.
+            </AlertDescription>
+          </Alert>
+        )}
 
         <Alert>
           <Shield className="size-4" />
@@ -129,11 +154,11 @@ export default function Setup() {
               </div>
               <CardTitle>Root</CardTitle>
               <CardDescription>
-                Verified with <code>su -c id</code>. Root is preferred for system-level tools.
+                Verified with the device's supported <code>su</code> syntax. Root is preferred for system-level tools.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Button variant="outline" size="sm" onClick={() => void privileges.refresh()}>
+              <Button variant="outline" size="sm" disabled={!privileges.isNative} onClick={() => void privileges.refresh()}>
                 Re-check root
               </Button>
             </CardContent>
@@ -151,10 +176,10 @@ export default function Setup() {
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => void privileges.requestShizukuPermission()}>
+              <Button variant="outline" size="sm" disabled={!privileges.isNative} onClick={() => void privileges.requestShizukuPermission()}>
                 Grant permission
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => void privileges.openShizukuApp()}>
+              <Button variant="ghost" size="sm" disabled={!privileges.isNative} onClick={() => void privileges.openShizukuApp()}>
                 Open Shizuku <ExternalLink className="size-3" />
               </Button>
             </CardContent>
@@ -172,17 +197,18 @@ export default function Setup() {
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => void xposed.openApp('com.termux')}>
+              <Button variant="outline" size="sm" disabled={!xposed.isNative} onClick={() => void xposed.openApp('com.termux')}>
                 Open Termux
               </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void testTermux()}
-                disabled={!xposed.isNative || termuxBusy}
-              >
-                {termuxBusy ? 'Testing…' : 'Test bridge'}
+              <Button variant="ghost" size="sm" disabled={!xposed.isNative || bridgeTesting} onClick={() => void testBridge()}>
+                {bridgeTesting ? 'Testing…' : 'Test bridge'}
               </Button>
+              {bridgeResult && (
+                <Alert variant={bridgeResult.ok ? 'default' : 'destructive'} role="status" aria-live="polite">
+                  <AlertTitle>{bridgeResult.ok ? 'Bridge OK' : 'Bridge failed'}</AlertTitle>
+                  <AlertDescription className="whitespace-pre-wrap break-words">{bridgeResult.text}</AlertDescription>
+                </Alert>
+              )}
             </CardContent>
             {termuxMessage && (
               <CardContent>
@@ -204,10 +230,10 @@ export default function Setup() {
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => void xposed.refresh()}>
+              <Button variant="outline" size="sm" disabled={!xposed.isNative} onClick={() => void xposed.refresh()}>
                 Re-scan
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => void xposed.openApp('org.lsposed.manager')}>
+              <Button variant="ghost" size="sm" disabled={!xposed.isNative} onClick={() => void xposed.openApp('org.lsposed.manager')}>
                 Open LSPosed
               </Button>
             </CardContent>

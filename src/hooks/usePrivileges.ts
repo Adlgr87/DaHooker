@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 
 import { Privileges, type PrivilegesCheck, type PrivilegesExecResult } from '@/lib/privileges';
+import { createOperationId } from '@/lib/operation';
 
 /**
  * React binding for the native Privileges plugin (root + Shizuku).
@@ -37,26 +38,32 @@ export function usePrivileges() {
   ) => {
     setBusy(true);
     setError(null);
-    const executionId = crypto.randomUUID();
     const signal = options?.signal;
+    if (signal?.aborted) {
+      setBusy(false);
+      return null;
+    }
+    const operationId = signal ? createOperationId('exec') : undefined;
+    const onAbort = () => {
+      if (operationId) void Privileges.cancelOperation({ operationId }).catch(() => undefined);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const pending = Privileges.exec({ command, args, timeoutMs: options?.timeoutMs, maxOutputBytes: options?.maxOutputBytes, executionId });
-      const onAbort = () => {
-        void Privileges.cancel({ executionId }).catch(() => undefined);
-      };
-      if (signal?.aborted) onAbort();
-      else signal?.addEventListener('abort', onAbort, { once: true });
-      try {
-        const output = await pending;
-        setResult(output);
-        return output;
-      } finally {
-        signal?.removeEventListener('abort', onAbort);
-      }
+      const output = await Privileges.exec({
+        command,
+        args,
+        timeoutMs: options?.timeoutMs,
+        maxOutputBytes: options?.maxOutputBytes,
+        operationId,
+      });
+      setResult(output);
+      return output;
     } catch (err) {
+      if (signal?.aborted) return null;
       setError(err instanceof Error ? err.message : 'Execution failed');
       return null;
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       setBusy(false);
     }
   }, []);
