@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 
 import { useAgentState } from '@/hooks/useAgentState';
@@ -178,7 +178,7 @@ function QuickFunctions({ active }: { active: boolean }) {
   );
 }
 
-function AiReverse({ active }: { active: boolean }) {
+function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string }) {
   const { state } = useAgentState();
   const llm = state.llm;
   const privileges = usePrivileges();
@@ -189,7 +189,7 @@ function AiReverse({ active }: { active: boolean }) {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [approval, setApproval] = useState<{ name: string; args: Record<string, unknown> } | null>(null);
+  const [approval, setApproval] = useState<{ name: string; args: Record<string, unknown>; sessionKey: string } | null>(null);
   const approvalResolver = useRef<((approved: boolean) => void) | null>(null);
   const abortController = useRef<AbortController | null>(null);
 
@@ -205,14 +205,13 @@ function AiReverse({ active }: { active: boolean }) {
     approvalResolver.current = null;
     abortController.current?.abort();
     abortController.current = null;
-    window.setTimeout(() => setApproval(null), 0);
   }, [active]);
 
   const requestApproval = (request: { name: string; args: Record<string, unknown> }) =>
     new Promise<boolean>((resolve) => {
       approvalResolver.current?.(false);
       approvalResolver.current = resolve;
-      setApproval(request);
+      setApproval({ ...request, sessionKey });
     });
 
   const resolveApproval = (approved: boolean) => {
@@ -417,7 +416,7 @@ function AiReverse({ active }: { active: boolean }) {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <AlertDialog open={active && approval !== null} onOpenChange={(open) => !open && resolveApproval(false)}>
+      <AlertDialog open={active && approval !== null && approval.sessionKey === sessionKey} onOpenChange={(open) => !open && resolveApproval(false)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Allow this agent action?</AlertDialogTitle>
@@ -726,6 +725,7 @@ function Repository() {
 
 export function Project() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const requestedTab = searchParams.get('tab') ?? 'quick';
   const tab = TABS.some((item) => item.value === requestedTab) ? requestedTab : 'quick';
 
@@ -763,7 +763,7 @@ export function Project() {
           <QuickFunctions active={tab === 'quick'} />
         </TabsContent>
         <TabsContent value="ai" forceMount className="mt-4 data-[state=inactive]:hidden">
-          <AiReverse active={tab === 'ai'} />
+          <AiReverse active={tab === 'ai'} sessionKey={location.key} />
         </TabsContent>
         <TabsContent value="xposed" forceMount className="mt-4 data-[state=inactive]:hidden">
           <XposedProject />
