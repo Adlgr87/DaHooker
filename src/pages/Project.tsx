@@ -45,15 +45,15 @@ interface QuickFunction {
 }
 
 const quickFunctions: QuickFunction[] = [
-  { key: 'injectTip', description: 'Show an injection tip overlay when a target app starts.' },
-  { key: 'removeScreenshotDetection', description: 'Disable screenshot/capture detection (strip FLAG_SECURE).' },
-  { key: 'removeDialogs', description: 'Auto-dismiss system dialogs triggered by the target app.' },
-  { key: 'removeCaptureDetection', description: 'Bypass screen-capture and record detection.' },
-  { key: 'modifiedVersion', description: 'Spoof the reported app version to the target.' },
-  { key: 'hideXposed', description: 'Hide Xposed/LSPosed/Vector/Magisk traces from the target app.' },
-  { key: 'hideRoot', description: 'Hide root indicators (su, Magisk, busybox) from the target.' },
-  { key: 'hideApps', description: 'Hide selected apps from the target app package list.' },
-  { key: 'algorithmicTracking', description: 'Neutralize algorithmic tracking and telemetry calls.' },
+  { key: 'injectTip', description: 'Show an injection tip overlay when DaHooker starts.' },
+  { key: 'removeScreenshotDetection', description: 'Disable screenshot/capture detection in this process (strip FLAG_SECURE).' },
+  { key: 'removeDialogs', description: 'Auto-dismiss dialogs triggered in this process.' },
+  { key: 'removeCaptureDetection', description: 'Bypass screen-capture and record detection in this process.' },
+  { key: 'modifiedVersion', description: 'Spoof the package version reported inside this process.' },
+  { key: 'hideXposed', description: 'Hide Xposed/LSPosed/Vector/Magisk traces inside this process.' },
+  { key: 'hideRoot', description: 'Hide root indicators (su, Magisk, busybox) inside this process.' },
+  { key: 'hideApps', description: 'Hide selected apps from package queries inside this process.' },
+  { key: 'algorithmicTracking', description: 'Neutralize algorithmic tracking and telemetry calls in this process.' },
 ];
 
 function QuickFunctions() {
@@ -79,8 +79,8 @@ function QuickFunctions() {
         <div>
           <h3 className="font-medium">Quick Functions</h3>
           <p className="text-sm text-muted-foreground">
-            Toggle real hooks. They are written to the module config and applied the next
-            time LSPosed/Vector loads this app.
+            Toggle real hooks in this app process. They are written to the module config
+            and applied the next time LSPosed/Vector loads DaHooker; they do not inject third-party apps.
           </p>
         </div>
         <Badge variant={xposed.state?.loaded ? 'default' : 'secondary'}>
@@ -251,18 +251,22 @@ function AiReverse() {
           return `shell: ${result.shell}\nexit: ${result.exitCode}\ntimedOut: ${result.timedOut ?? false}\ncancelled: ${result.cancelled ?? false}\ntruncated: ${result.truncated ?? false}\n\n${result.stdout}${result.stderr}`;
         },
         runTermux: async (command, options) => {
-          const result = await xposed.runInTermux(command, { signal: options?.signal });
-          if (!result) return 'Could not reach Termux.';
-          if (result.queued) return `Queued in Termux: ${command}`;
-          const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
-          const truncation = [
-            result.stdoutTruncated ? '[stdout truncated]' : '',
-            result.stderrTruncated ? '[stderr truncated]' : '',
-          ].filter(Boolean).join(' ');
-          return [`exit=${result.exitCode ?? 'unknown'}`, output, truncation].filter(Boolean).join('\n');
+          try {
+            const result = await xposed.runInTermux(command, { signal: options?.signal });
+            if (!result) return 'Command cancelled.';
+            if (result.queued) return `Queued in Termux: ${command}`;
+            const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+            const truncation = [
+              result.stdoutTruncated ? '[stdout truncated]' : '',
+              result.stderrTruncated ? '[stderr truncated]' : '',
+            ].filter(Boolean).join(' ');
+            return [`exit=${result.exitCode ?? 'unknown'}`, output, truncation].filter(Boolean).join('\n');
+          } catch (error) {
+            return error instanceof Error ? error.message : 'Termux execution failed.';
+          }
         },
-        checkToolchain: async () => {
-          const statuses = await toolchain.verifyAll();
+        checkToolchain: async (options) => {
+          const statuses = await toolchain.verifyAll({ signal: options?.signal });
           return TOOLS.map(
             (tool) => `${tool.name}: ${statuses[tool.id] ?? 'unknown'}`,
           ).join('\n');
@@ -289,22 +293,16 @@ function AiReverse() {
             : 'Could not save the hook configuration.';
         },
         fridaControl: async (action, options) => {
+          const run = async (script: string) => {
+            const result = await privileges.exec('sh', ['-c', script], { signal: options?.signal });
+            if (!result) return 'Command could not run on this device.';
+            return `exit=${result.exitCode} cancelled=${result.cancelled ?? false}\n${result.stdout}${result.stderr}`.trim();
+          };
           if (action === 'start') {
-            const result = await privileges.exec('sh', [
-              '-c',
-              'nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"',
-            ], { signal: options?.signal });
-            return result?.stdout || result?.stderr || 'start requested';
+            return run('nohup /data/local/tmp/frida-server >/dev/null 2>&1 & sleep 1; netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not listening"');
           }
-          if (action === 'stop') {
-            const result = await privileges.exec('sh', ['-c', 'pkill -f frida-server || true'], { signal: options?.signal });
-            return result?.stdout || 'stop requested';
-          }
-          const result = await privileges.exec('sh', [
-            '-c',
-            'netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"',
-          ], { signal: options?.signal });
-          return result?.stdout || 'status unavailable';
+          if (action === 'stop') return run('pkill -f frida-server || true');
+          return run('netstat -tln 2>/dev/null | grep 27042 || echo "frida-server not running"');
         },
         analyzeSo: async (soPath, options) => {
           const result = await privileges.exec('sh', ['-c', buildSoScript(soPath)], { signal: options?.signal });
@@ -454,8 +452,8 @@ function XposedProject() {
         <CardHeader>
           <CardTitle className="text-sm">Module entry points</CardTitle>
           <CardDescription>
-            This app ships a real Xposed module. Add it to the LSPosed/Vector scope to load
-            the hooks in this process.
+            This app ships a self-process Xposed hook lab. Enable it in LSPosed/Vector
+            to load hooks in DaHooker itself; this build does not inject third-party apps.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-1.5">
@@ -718,12 +716,13 @@ function Repository() {
 
 export function Project() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get('tab') ?? 'quick';
+  const requestedTab = searchParams.get('tab') ?? 'quick';
+  const tab = TABS.some((item) => item.value === requestedTab) ? requestedTab : 'quick';
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
-      <main className="container py-8">
+      <main id="main-content" tabIndex={-1} className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Project</h1>
         <p className="text-sm text-muted-foreground">
@@ -731,6 +730,12 @@ export function Project() {
           repository.
         </p>
       </div>
+      {requestedTab !== tab && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertTitle>Unknown project tab</AlertTitle>
+          <AlertDescription>Showing Quick Functions instead.</AlertDescription>
+        </Alert>
+      )}
       <Tabs value={tab} onValueChange={(value) => setSearchParams({ tab: value })}>
         <TabsList className="w-full justify-start overflow-x-auto">
           {TABS.map((item) => (
@@ -744,22 +749,22 @@ export function Project() {
             </TabsTrigger>
           ))}
         </TabsList>
-        <TabsContent value="quick" className="mt-4">
+        <TabsContent value="quick" forceMount className="mt-4 data-[state=inactive]:hidden">
           <QuickFunctions />
         </TabsContent>
-        <TabsContent value="ai" className="mt-4">
+        <TabsContent value="ai" forceMount className="mt-4 data-[state=inactive]:hidden">
           <AiReverse />
         </TabsContent>
-        <TabsContent value="xposed" className="mt-4">
+        <TabsContent value="xposed" forceMount className="mt-4 data-[state=inactive]:hidden">
           <XposedProject />
         </TabsContent>
-        <TabsContent value="frida" className="mt-4">
+        <TabsContent value="frida" forceMount className="mt-4 data-[state=inactive]:hidden">
           <FridaProject />
         </TabsContent>
-        <TabsContent value="so" className="mt-4">
+        <TabsContent value="so" forceMount className="mt-4 data-[state=inactive]:hidden">
           <SoAnalysisPanel />
         </TabsContent>
-        <TabsContent value="repository" className="mt-4">
+        <TabsContent value="repository" forceMount className="mt-4 data-[state=inactive]:hidden">
           <Repository />
         </TabsContent>
       </Tabs>

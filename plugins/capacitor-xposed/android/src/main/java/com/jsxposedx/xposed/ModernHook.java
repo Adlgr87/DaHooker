@@ -40,7 +40,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
  */
 public class ModernHook extends XposedModule {
 
-    private static final String TAG = "JsxposedXWeb102";
+    private static final String TAG = "DaHooker102";
     private static final String PACKAGE = "com.jsxposedx.web";
     private File appFilesDir;
     private final Map<Activity, View> overlays = new WeakHashMap<>();

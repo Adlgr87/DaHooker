@@ -113,17 +113,19 @@ public class XposedStatusPlugin extends Plugin {
                     return;
                 }
                 int err = result.getInt("err", -1);
-                if (err != -1) {
+                if (err != 0) {
                     execution.call.reject("Termux error: " + result.getString("errmsg", "unknown error"));
                     return;
                 }
+                String stdout = result.getString("stdout", "");
+                String stderr = result.getString("stderr", "");
                 JSObject response = new JSObject();
                 response.put("queued", false);
-                response.put("stdout", result.getString("stdout", ""));
-                response.put("stderr", result.getString("stderr", ""));
+                response.put("stdout", stdout);
+                response.put("stderr", stderr);
                 response.put("exitCode", result.getInt("exitCode", -1));
-                response.put("stdoutTruncated", result.getInt("stdout_original_length", 0) > 100_000);
-                response.put("stderrTruncated", result.getInt("stderr_original_length", 0) > 100_000);
+                response.put("stdoutTruncated", bundleLength(result, "stdout_original_length") > (stdout == null ? 0 : stdout.length()));
+                response.put("stderrTruncated", bundleLength(result, "stderr_original_length") > (stderr == null ? 0 : stderr.length()));
                 execution.call.resolve(response);
             }
         };
@@ -481,6 +483,15 @@ public class XposedStatusPlugin extends Plugin {
             + "  rm -f " + shellQuote(pidFile) + "\n"
             + "fi";
         startTermuxCommand(null, script, false, 1_000, null);
+    }
+
+    private static int bundleLength(Bundle bundle, String key) {
+        try {
+            String value = bundle.getString(key, "0");
+            return value == null ? 0 : Integer.parseInt(value);
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
     }
 
     private static String shellQuote(String value) {

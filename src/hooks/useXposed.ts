@@ -30,10 +30,13 @@ export function useXposed() {
   const configRef = useRef<XposedConfig>({});
   const configQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingWritesRef = useRef(0);
+  const configVersionRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!isNative) return null;
+    const version = configVersionRef.current;
     try {
+      await configQueueRef.current;
       const [detected, moduleState, savedConfig] = await Promise.all([
         XposedStatus.detectFrameworks(),
         XposedStatus.getState(),
@@ -41,10 +44,12 @@ export function useXposed() {
       ]);
       setFrameworks(detected.frameworks);
       setState(moduleState);
-      setConfigState(savedConfig.config ?? {});
-      configRef.current = savedConfig.config ?? {};
+      if (version === configVersionRef.current) {
+        setConfigState(savedConfig.config ?? {});
+        configRef.current = savedConfig.config ?? {};
+      }
       setError(null);
-      return { frameworks: detected.frameworks, state: moduleState, config: savedConfig.config ?? {} };
+      return { frameworks: detected.frameworks, state: moduleState, config: configRef.current };
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read device state');
       return null;
@@ -54,6 +59,7 @@ export function useXposed() {
   const saveConfig = useCallback(
     (nextOrUpdater: XposedConfig | ((current: XposedConfig) => XposedConfig)) => {
       pendingWritesRef.current += 1;
+      configVersionRef.current += 1;
       setBusy(true);
       setError(null);
       const task = configQueueRef.current.then(async () => {
@@ -132,8 +138,9 @@ export function useXposed() {
       });
     } catch (err) {
       if (signal?.aborted) return null;
-      setError(err instanceof Error ? err.message : 'Termux execution failed');
-      return null;
+      const message = err instanceof Error ? err.message : 'Termux execution failed';
+      setError(message);
+      throw err instanceof Error ? err : new Error(message);
     } finally {
       signal?.removeEventListener('abort', onAbort);
     }

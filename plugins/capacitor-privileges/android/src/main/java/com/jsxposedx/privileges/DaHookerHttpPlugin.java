@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +34,7 @@ public class DaHookerHttpPlugin extends Plugin {
         String requestId = call.getString("requestId", "");
         String urlString = call.getString("url", "");
         String method = call.getString("method", "GET");
+        int maxResponseBytes = Math.max(1_024, Math.min(MAX_RESPONSE_BYTES, call.getInt("maxResponseBytes", MAX_RESPONSE_BYTES)));
         if (!requestId.matches("[A-Za-z0-9_-]{1,128}") || urlString.isEmpty()) {
             call.reject("requestId and url are required");
             return;
@@ -57,7 +59,9 @@ public class DaHookerHttpPlugin extends Plugin {
 
                 JSObject headers = call.getObject("headers");
                 if (headers != null) {
-                    for (String key : headers.keys()) {
+                    Iterator<String> keys = headers.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
                         connection.setRequestProperty(key, headers.getString(key));
                     }
                 }
@@ -81,7 +85,7 @@ public class DaHookerHttpPlugin extends Plugin {
                 }
 
                 InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-                byte[] responseBody = readBounded(stream);
+                byte[] responseBody = readBounded(stream, maxResponseBytes);
                 JSObject result = new JSObject();
                 result.put("status", status);
                 result.put("headers", responseHeaders);
@@ -126,7 +130,7 @@ public class DaHookerHttpPlugin extends Plugin {
         return Math.max(1_000, Math.min(600_000, value));
     }
 
-    private static byte[] readBounded(InputStream stream) throws IOException {
+    private static byte[] readBounded(InputStream stream, int maxBytes) throws IOException {
         if (stream == null) return new byte[0];
         try (InputStream input = stream; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
@@ -134,7 +138,7 @@ public class DaHookerHttpPlugin extends Plugin {
             int total = 0;
             while ((read = input.read(buffer)) != -1) {
                 total += read;
-                if (total > MAX_RESPONSE_BYTES) throw new IOException("HTTP response exceeded 16 MiB");
+                if (total > maxBytes) throw new IOException("HTTP response exceeded " + maxBytes + " bytes");
                 output.write(buffer, 0, read);
             }
             return output.toByteArray();

@@ -22,6 +22,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,7 +32,8 @@ import java.util.concurrent.TimeUnit;
  * Root + Shizuku bridge with bounded, timeout-aware process execution.
  *
  * Shizuku is preferred when available and permission has been granted. Root
- * is verified by executing `su -c id`; the normal shell is the final fallback.
+ * is verified by executing `id` through the device's supported `su` syntax;
+ * the normal shell is the final fallback.
  */
 @CapacitorPlugin(name = "Privileges", requestCodes = { 1001 })
 public class PrivilegesPlugin extends Plugin {
@@ -46,6 +48,7 @@ public class PrivilegesPlugin extends Plugin {
     private static final class ActiveExecution {
         Process process;
         String shell;
+        String[] rootPrefix;
         volatile boolean cancelled;
         boolean terminating;
     }
@@ -153,7 +156,10 @@ public class PrivilegesPlugin extends Plugin {
                 call.reject("Invalid operationId");
                 return;
             }
-            activeExecutions.put(operationId, execution);
+            if (activeExecutions.putIfAbsent(operationId, execution) != null) {
+                call.reject("An execution with this operationId is already active");
+                return;
+            }
         }
 
         new Thread(() -> {
@@ -168,12 +174,18 @@ public class PrivilegesPlugin extends Plugin {
                 if (isShizukuRunning() && shizukuPermissionGranted()) {
                     process = startShizukuProcess(buildCommandArray(command, argList));
                     shell = "shizuku";
-                } else if (isRooted()) {
-                    process = new ProcessBuilder("su", "-c", buildShellCommand(command, argList)).start();
-                    shell = "root";
                 } else {
-                    process = new ProcessBuilder(buildCommandArray(command, argList)).start();
-                    shell = "normal";
+                    String[] rootPrefix = rootPrefix();
+                    if (rootPrefix != null) {
+                        List<String> rootCommand = new ArrayList<>(Arrays.asList(rootPrefix));
+                        rootCommand.add(buildShellCommand(command, argList));
+                        process = new ProcessBuilder(rootCommand).start();
+                        execution.rootPrefix = rootPrefix;
+                        shell = "root";
+                    } else {
+                        process = new ProcessBuilder(buildCommandArray(command, argList)).start();
+                        shell = "normal";
+                    }
                 }
                 execution.process = process;
                 execution.shell = shell;
@@ -339,8 +351,10 @@ public class PrivilegesPlugin extends Plugin {
             Process killer = null;
             try {
                 String script = killTreeScript(pid);
-                if ("root".equals(execution.shell)) {
-                    killer = new ProcessBuilder("su", "-c", script).redirectErrorStream(true).start();
+                if ("root".equals(execution.shell) && execution.rootPrefix != null) {
+                    List<String> rootCommand = new ArrayList<>(Arrays.asList(execution.rootPrefix));
+                    rootCommand.add(script);
+                    killer = new ProcessBuilder(rootCommand).redirectErrorStream(true).start();
                 } else if ("shizuku".equals(execution.shell)) {
                     killer = startShizukuProcess(new String[] { "/system/bin/sh", "-c", script });
                 } else {
@@ -434,28 +448,41 @@ public class PrivilegesPlugin extends Plugin {
     }
 
     private boolean isRooted() {
-        try {
-            Process process = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
-            process.getOutputStream().close();
-            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
-            if (!finished) {
-                ActiveExecution execution = new ActiveExecution();
-                execution.process = process;
-                execution.shell = "root";
-                terminateExecution(execution);
-                return false;
+        return rootPrefix() != null;
+    }
+
+    private String[] rootPrefix() {
+        String[][] forms = {
+            { "su", "0", "sh", "-c" },
+            { "su", "-c" },
+            { "su", "0", "-c" },
+        };
+        for (String[] form : forms) {
+            Process process = null;
+            try {
+                List<String> command = new ArrayList<>(Arrays.asList(form));
+                command.add("id");
+                process = new ProcessBuilder(command).redirectErrorStream(true).start();
+                process.getOutputStream().close();
+                if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    continue;
+                }
+                java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[1024];
+                int read;
+                while ((read = process.getInputStream().read(chunk)) != -1 && output.size() < 8192) {
+                    output.write(chunk, 0, Math.min(read, 8192 - output.size()));
+                }
+                String text = new String(output.toByteArray(), StandardCharsets.UTF_8);
+                if (process.exitValue() == 0 && text.contains("uid=0")) return form;
+            } catch (Exception ignored) {
+                // Try the next root syntax; some images accept only `su 0 ...`.
+            } finally {
+                if (process != null && process.isAlive()) process.destroyForcibly();
             }
-            java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
-            byte[] chunk = new byte[1024];
-            int read;
-            while ((read = process.getInputStream().read(chunk)) != -1 && output.size() < 8192) {
-                output.write(chunk, 0, Math.min(read, 8192 - output.size()));
-            }
-            String text = new String(output.toByteArray(), StandardCharsets.UTF_8);
-            return process.exitValue() == 0 && text.contains("uid=0");
-        } catch (Exception e) {
-            return false;
         }
+        return null;
     }
 
     private boolean isShizukuInstalled() {

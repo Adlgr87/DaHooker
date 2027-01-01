@@ -49,7 +49,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  */
 public class MainHook implements IXposedHookLoadPackage {
 
-    public static final String TAG = "JsxposedXWeb";
+    public static final String TAG = "DaHooker";
     private static final String PACKAGE = "com.jsxposedx.web";
     private static final String CONFIG_FILE = "xposed_config.json";
     private static final String STATE_FILE = "xposed_state.json";

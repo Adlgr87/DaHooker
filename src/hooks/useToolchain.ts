@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { usePrivileges } from '@/hooks/usePrivileges';
 import { useXposed } from '@/hooks/useXposed';
@@ -40,50 +40,67 @@ export function useToolchain() {
   const { exec, isNative } = privileges;
   const { runInTermux } = xposed;
   const [statuses, setStatuses] = useState<Record<string, ToolStatus>>({});
+  const statusesRef = useRef<Record<string, ToolStatus>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [output, setOutput] = useState<Record<string, string>>({});
   const [verifying, setVerifying] = useState(false);
 
+  const updateStatus = useCallback((toolId: string, status: ToolStatus) => {
+    statusesRef.current = { ...statusesRef.current, [toolId]: status };
+    setStatuses(statusesRef.current);
+  }, []);
+
   const runCheck = useCallback(
-    async (tool: ToolDefinition): Promise<boolean> => {
-      if (!isNative) return false;
+    async (tool: ToolDefinition, signal?: AbortSignal): Promise<boolean> => {
+      if (!isNative || signal?.aborted) return false;
       if (tool.target === 'termux') {
-        const result = await runInTermux(tool.check, { waitForResult: true, timeoutMs: 15_000 });
-        return Boolean(
-          result
-          && !result.queued
-          && result.exitCode === 0
-          && (result.stdout?.trim() || result.stderr?.trim()),
-        );
+        try {
+          const result = await runInTermux(tool.check, { waitForResult: true, timeoutMs: 15_000, signal });
+          return Boolean(
+            result
+            && !result.queued
+            && result.exitCode === 0
+            && (result.stdout?.trim() || result.stderr?.trim()),
+          );
+        } catch {
+          return false;
+        }
       }
-      const result = await exec('sh', ['-c', tool.check]);
-      if (!result) return false;
+      const result = await exec('sh', ['-c', tool.check], { signal });
+      if (!result || result.cancelled || signal?.aborted) return false;
       return result.exitCode === 0 && (result.stdout.trim().length > 0 || result.stderr.trim().length > 0);
     },
     [exec, isNative, runInTermux],
   );
 
   const verifyOne = useCallback(
-    async (tool: ToolDefinition): Promise<ToolStatus> => {
-      setStatuses((prev) => ({ ...prev, [tool.id]: 'checking' }));
+    async (tool: ToolDefinition, options: { signal?: AbortSignal } = {}): Promise<ToolStatus> => {
+      if (options.signal?.aborted) return statusesRef.current[tool.id] ?? 'unknown';
+      const previous = statusesRef.current[tool.id] ?? 'unknown';
+      updateStatus(tool.id, 'checking');
       if (!isNative) {
-        setStatuses((prev) => ({ ...prev, [tool.id]: 'unknown' }));
+        updateStatus(tool.id, 'unknown');
         return 'unknown';
       }
-      const ok = await runCheck(tool);
+      const ok = await runCheck(tool, options.signal);
+      if (options.signal?.aborted) {
+        updateStatus(tool.id, previous);
+        return previous;
+      }
       const status: ToolStatus = ok ? 'installed' : 'missing';
-      setStatuses((prev) => ({ ...prev, [tool.id]: status }));
+      updateStatus(tool.id, status);
       return status;
     },
-    [isNative, runCheck],
+    [isNative, runCheck, updateStatus],
   );
 
-  const verifyAll = useCallback(async () => {
+  const verifyAll = useCallback(async (options: { signal?: AbortSignal } = {}) => {
     setVerifying(true);
     const next: Record<string, ToolStatus> = {};
     try {
       for (const tool of TOOLS) {
-        next[tool.id] = await verifyOne(tool);
+        if (options.signal?.aborted) break;
+        next[tool.id] = await verifyOne(tool, options);
       }
       return next;
     } finally {
@@ -91,32 +108,39 @@ export function useToolchain() {
     }
   }, [verifyOne]);
 
-  useEffect(() => {
-    if (isNative) void verifyAll();
-  }, [isNative, verifyAll]);
-
   const install = useCallback(
     async (tool: ToolDefinition, options: { signal?: AbortSignal } = {}) => {
       setBusyId(tool.id);
       try {
         let message: string;
         if (tool.target === 'termux') {
-          const result = await runInTermux(tool.install, {
-            waitForResult: true,
-            timeoutMs: 600_000,
-            signal: options.signal,
-          });
-          message = formatTermuxResult(result);
+          try {
+            const result = await runInTermux(tool.install, {
+              waitForResult: true,
+              timeoutMs: 600_000,
+              signal: options.signal,
+            });
+            message = options.signal?.aborted
+              ? 'Command cancelled.'
+              : formatTermuxResult(result);
+          } catch (error) {
+            message = options.signal?.aborted
+              ? 'Command cancelled.'
+              : error instanceof Error ? error.message : 'Termux installation failed.';
+          }
         } else {
           const result = await exec('sh', ['-c', tool.install], {
             timeoutMs: 600_000,
             maxOutputBytes: 2 * 1024 * 1024,
             signal: options.signal,
           });
-          message = formatPrivilegedResult(result);
+          message = options.signal?.aborted
+            ? 'Command cancelled.'
+            : formatPrivilegedResult(result);
         }
         setOutput((prev) => ({ ...prev, [tool.id]: message }));
-        await verifyOne(tool);
+        if (options.signal?.aborted) return message;
+        await verifyOne(tool, { signal: options.signal });
         return message;
       } finally {
         setBusyId(null);

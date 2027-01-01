@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useSeoMeta } from '@unhead/react';
 import {
@@ -47,17 +47,21 @@ export default function Setup() {
   const [checking, setChecking] = useState(false);
   const [bridgeTesting, setBridgeTesting] = useState(false);
   const [bridgeResult, setBridgeResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const checksController = useRef<AbortController | null>(null);
 
   const runChecks = async () => {
+    checksController.current?.abort();
+    const controller = new AbortController();
+    checksController.current = controller;
     setChecking(true);
     try {
       await Promise.all([
         privileges.refresh(),
         xposed.refresh(),
-        toolchain.verifyAll(),
+        toolchain.verifyAll({ signal: controller.signal }),
       ]);
     } finally {
-      setChecking(false);
+      if (checksController.current === controller) setChecking(false);
     }
   };
 
@@ -89,7 +93,10 @@ export default function Setup() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => void runChecks(), 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      checksController.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -104,7 +111,7 @@ export default function Setup() {
     <div className="min-h-screen bg-background">
       <AppHeader />
 
-      <main className="container space-y-6 py-8">
+      <main id="main-content" tabIndex={-1} className="container space-y-6 py-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <Badge variant="secondary" className="mb-3">Device readiness</Badge>
@@ -147,7 +154,7 @@ export default function Setup() {
               </div>
               <CardTitle>Root</CardTitle>
               <CardDescription>
-                Verified with <code>su -c id</code>. Root is preferred for system-level tools.
+                Verified with the device's supported <code>su</code> syntax. Root is preferred for system-level tools.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -197,7 +204,7 @@ export default function Setup() {
                 {bridgeTesting ? 'Testing…' : 'Test bridge'}
               </Button>
               {bridgeResult && (
-                <Alert variant={bridgeResult.ok ? 'default' : 'destructive'}>
+                <Alert variant={bridgeResult.ok ? 'default' : 'destructive'} role="status" aria-live="polite">
                   <AlertTitle>{bridgeResult.ok ? 'Bridge OK' : 'Bridge failed'}</AlertTitle>
                   <AlertDescription className="whitespace-pre-wrap break-words">{bridgeResult.text}</AlertDescription>
                 </Alert>
@@ -213,7 +220,8 @@ export default function Setup() {
               </div>
               <CardTitle>Xposed module</CardTitle>
               <CardDescription>
-                Enable DaHooker in LSPosed/Vector and scope the apps you want to inspect.
+                Enable DaHooker in LSPosed/Vector to load the self-process hook lab.
+                This build does not inject third-party apps.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
@@ -257,7 +265,7 @@ export default function Setup() {
             </CardHeader>
             <CardContent>
               <Button asChild variant="outline" size="sm">
-                <Link to="/projects">Open toolkit</Link>
+                <Link to="/#toolkit">Open toolkit</Link>
               </Button>
             </CardContent>
           </Card>

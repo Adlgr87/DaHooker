@@ -9,6 +9,8 @@
  * - LLM: bring-your-own-key (BYOK) configuration for any provider.
  */
 
+import { parseHttpUrl, publicServerUrl, redactManifestText } from '@/lib/urls';
+
 export type SkillFormat = 'text' | 'markdown' | 'yaml' | 'json';
 export type AgentSkillSource = 'manual' | 'json' | 'url';
 
@@ -159,6 +161,7 @@ export function parseMcpJson(raw: string): MCPServer[] {
     if (!url) {
       throw new Error(`MCP server "${name}" (${type}) requires a "url"`);
     }
+    parseHttpUrl(url, `MCP server "${name}" URL`);
     const headers: Record<string, string> = {};
     if (typeof record.headers === 'object' && record.headers !== null) {
       for (const [key, value] of Object.entries(record.headers)) {
@@ -188,22 +191,12 @@ export function skillToMarkdown(skill: AgentSkill): string {
 }
 
 /** Build a public, secret-free agent manifest. */
-function publicServerUrl(value?: string): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return `${url.protocol}//${url.host}`;
-  } catch {
-    return null;
-  }
-}
-
 export function buildAgentManifest(state: AgentState): Record<string, unknown> {
   return {
     name: 'DaHooker',
     type: 'agent',
     description:
-      'Free web-based Nostr client for Xposed/LSPosed, Frida and AI Reverse workflows. Bring your own LLM, add agent skills, and connect via MCP.',
+      'Android toolkit for self-process Xposed/LSPosed hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
     version: '1.1.0',
     url: typeof window !== 'undefined' ? window.location.origin : '',
     endpoints: {
@@ -219,24 +212,24 @@ export function buildAgentManifest(state: AgentState): Record<string, unknown> {
         byok: true,
         providers: ['openai', 'anthropic', 'huggingface', 'local', 'custom'],
         configured: state.llm !== null,
-        model: state.llm?.model ?? null,
+        model: state.llm ? redactManifestText(state.llm.model) : null,
       },
       skills: {
         formats: SKILL_FORMATS,
         import: ['json', 'url'],
         count: state.skills.length,
         list: state.skills.map((skill) => ({
-          name: skill.name,
-          description: skill.description,
+          name: redactManifestText(skill.name),
+          description: redactManifestText(skill.description),
           format: skill.format,
-          source: skill.source,
+          source: redactManifestText(skill.source),
         })),
       },
       mcp: {
         modes: ['http'],
         count: state.mcpServers.length,
         servers: state.mcpServers.map((server) => ({
-          name: server.name,
+          name: redactManifestText(server.name),
           type: server.type,
           url: publicServerUrl(server.url),
         })),

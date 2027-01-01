@@ -28,7 +28,7 @@ describe('HttpMCPClient', () => {
       .mockResolvedValueOnce(jsonResponse(
         { jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-06-18' } },
         200,
-        { 'Mcp-Session-Id': 'session-123' },
+        { 'mCp-SeSsIoN-Id': 'session-123' },
       ))
       .mockResolvedValueOnce(new Response(null, { status: 202 }))
       .mockResolvedValueOnce(jsonResponse({
@@ -75,6 +75,8 @@ describe('HttpMCPClient', () => {
     const client = new HttpMCPClient(server);
     await expect(client.initialize()).resolves.toBeUndefined();
     expect(client.tools).toEqual([]);
+  });
+
   it('follows tool pagination and closes the session with protocol headers', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse(

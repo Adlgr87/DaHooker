@@ -1,5 +1,6 @@
 import type { MCPServer } from '@/lib/agentTypes';
 import { httpText } from '@/lib/http';
+import { parseHttpUrl } from '@/lib/urls';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 
@@ -18,6 +19,18 @@ interface RPCResponse {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+const MAX_MCP_TOOLS = 200;
+const MAX_MCP_DESCRIPTION_CHARS = 2_000;
+
+function normalizeTool(value: unknown): MCPToolDefinition | null {
+  if (!isRecord(value) || typeof value.name !== 'string' || !value.name.trim()) return null;
+  const inputSchema = isRecord(value.inputSchema) ? value.inputSchema : { type: 'object' };
+  const description = typeof value.description === 'string'
+    ? value.description.slice(0, MAX_MCP_DESCRIPTION_CHARS)
+    : undefined;
+  return { name: value.name.trim(), description, inputSchema };
 }
 
 function selectResponse(value: unknown, expectedId: number): RPCResponse {
@@ -97,6 +110,7 @@ export class HttpMCPClient {
 
   constructor(server: MCPServer) {
     if (!server.url) throw new Error(`MCP server ${server.name} has no URL`);
+    parseHttpUrl(server.url, `MCP server ${server.name} URL`);
     this.server = server;
   }
 
@@ -189,7 +203,14 @@ export class HttpMCPClient {
         tools?: MCPToolDefinition[];
         nextCursor?: unknown;
       };
-      if (Array.isArray(result.tools)) tools.push(...result.tools);
+      if (Array.isArray(result.tools)) {
+        for (const value of result.tools) {
+          const tool = normalizeTool(value);
+          if (!tool) continue;
+          if (tools.length >= MAX_MCP_TOOLS) throw new Error(`MCP server exceeded ${MAX_MCP_TOOLS} tools`);
+          tools.push(tool);
+        }
+      }
       cursor = typeof result.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
       if (cursor) {
         if (cursors.has(cursor)) throw new Error('MCP server repeated a tools/list cursor');
@@ -233,17 +254,22 @@ export async function connectHttpMcpServers(
   signal?: AbortSignal,
 ): Promise<HttpMCPClient[]> {
   const clients: HttpMCPClient[] = [];
-  for (const server of servers.filter((item) => item.type === 'http')) {
-    const client = new HttpMCPClient(server);
-    try {
-      await client.initialize(signal);
-      clients.push(client);
-    } catch (error) {
-      await client.close(signal);
-      throw error;
+  try {
+    for (const server of servers.filter((item) => item.type === 'http')) {
+      const client = new HttpMCPClient(server);
+      try {
+        await client.initialize(signal);
+        clients.push(client);
+      } catch (error) {
+        await client.close(signal);
+        throw error;
+      }
     }
+    return clients;
+  } catch (error) {
+    await Promise.allSettled(clients.map((client) => client.close(signal)));
+    throw error;
   }
-  return clients;
 }
 
 export async function testHttpMcpServer(server: MCPServer, signal?: AbortSignal): Promise<number> {

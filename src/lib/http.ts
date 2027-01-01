@@ -1,4 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { parseHttpUrl } from '@/lib/urls';
+
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export interface HttpTextResponse {
   status: number;
@@ -13,6 +16,7 @@ export interface HttpTextOptions {
   body?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  maxResponseBytes?: number;
 }
 
 interface NativeHttpResponse {
@@ -30,6 +34,7 @@ interface DaHookerHttpPlugin {
     body?: string;
     connectTimeout?: number;
     readTimeout?: number;
+    maxResponseBytes?: number;
   }): Promise<NativeHttpResponse>;
   cancel(options: { requestId: string }): Promise<void>;
 }
@@ -43,6 +48,49 @@ function createRequestId(): string {
 
 function abortedError(): DOMException {
   return new DOMException('Aborted', 'AbortError');
+}
+
+function createTimeoutSignal(timeoutMs: number, parent?: AbortSignal) {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (parent?.aborted) onAbort();
+  else parent?.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup() {
+      globalThis.clearTimeout(timer);
+      parent?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    if (text.length > maxBytes) throw new Error(`HTTP response exceeded ${maxBytes} bytes`);
+    return text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > maxBytes) {
+        await reader.cancel();
+        throw new Error(`HTTP response exceeded ${maxBytes} bytes`);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 const daHookerHttpWeb: DaHookerHttpPlugin = {
@@ -76,6 +124,8 @@ export async function httpText(
 ): Promise<HttpTextResponse> {
   const method = options.method ?? 'GET';
   const timeoutMs = Math.max(1_000, Math.min(600_000, options.timeoutMs ?? 60_000));
+  const maxResponseBytes = Math.max(1_024, Math.min(MAX_RESPONSE_BYTES, options.maxResponseBytes ?? MAX_RESPONSE_BYTES));
+  parseHttpUrl(url, 'HTTP URL');
   if (options.signal?.aborted) throw abortedError();
 
   if (Capacitor.isNativePlatform()) {
@@ -93,6 +143,7 @@ export async function httpText(
         body: options.body,
         connectTimeout: Math.min(timeoutMs, 30_000),
         readTimeout: timeoutMs,
+        maxResponseBytes,
       });
       const text = typeof response.data === 'string'
         ? response.data
@@ -113,17 +164,26 @@ export async function httpText(
     }
   }
 
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = options.signal
-    ? AbortSignal.any([timeoutSignal, options.signal])
-    : timeoutSignal;
-  const response = await fetch(url, {
-    method,
-    headers: options.headers,
-    body: options.body,
-    signal,
-  });
-  const headers: Record<string, string> = {};
-  response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
-  return { status: response.status, ok: response.ok, text: await response.text(), headers };
+  const timeout = createTimeoutSignal(timeoutMs, options.signal);
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: options.headers,
+      body: options.body,
+      signal: timeout.signal,
+    });
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+    return {
+      status: response.status,
+      ok: response.ok,
+      text: await readBoundedText(response, maxResponseBytes),
+      headers,
+    };
+  } catch (error) {
+    if (options.signal?.aborted) throw abortedError();
+    throw error;
+  } finally {
+    timeout.cleanup();
+  }
 }
