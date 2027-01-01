@@ -91,7 +91,7 @@ function LlmSettings() {
   const xposed = useXposed();
   const [form, setForm] = useState<LLMConfig>(() => state.llm ?? emptyLLM);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string; title?: string } | null>(null);
   const [modelUrl, setModelUrl] = useState(DEFAULT_LOCAL_MODEL_URL);
   const [modelChecksum, setModelChecksum] = useState('');
   const [localBusy, setLocalBusy] = useState<string | null>(null);
@@ -198,7 +198,7 @@ function LlmSettings() {
       apiKey: '',
       model: 'local',
     }));
-    setTestResult({ ok: true, message: 'Local endpoint selected. Save LLM to use it.' });
+    setTestResult({ ok: true, title: 'Local endpoint selected', message: 'Local endpoint selected. Save LLM to use it.' });
   };
 
   const runLocal = async (action: 'install' | 'download' | 'start' | 'stop') => {
@@ -352,7 +352,7 @@ function LlmSettings() {
 
           {testResult && (
             <Alert variant={testResult.ok ? 'default' : 'destructive'}>
-              <AlertTitle>{testResult.ok ? 'Connected' : 'Connection failed'}</AlertTitle>
+              <AlertTitle>{testResult.title ?? (testResult.ok ? 'Connected' : 'Connection failed')}</AlertTitle>
               <AlertDescription>{testResult.message}</AlertDescription>
             </Alert>
           )}
@@ -565,9 +565,9 @@ function SkillsSettings() {
           {state.skills.map((skill) => (
             <Card key={skill.id} className="gap-2">
               <CardHeader className="gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-sm">{skill.name}</CardTitle>
-                  <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <CardTitle className="min-w-0 break-words text-sm">{skill.name}</CardTitle>
+                  <div className="flex shrink-0 items-center gap-2">
                     <Badge variant="outline">{skill.format}</Badge>
                     <Badge variant="secondary">{skill.source}</Badge>
                     <Button
@@ -585,7 +585,7 @@ function SkillsSettings() {
                   </div>
                 </div>
                 {skill.description && (
-                  <CardDescription className="text-xs">{skill.description}</CardDescription>
+                  <CardDescription className="break-words text-xs">{skill.description}</CardDescription>
                 )}
               </CardHeader>
               <CardContent>
@@ -862,7 +862,7 @@ function McpSettings() {
                     </Button>
                   </div>
                 </div>
-                <CardDescription className="font-mono text-xs">
+                <CardDescription className="break-words font-mono text-xs">
                   {server.type === 'stdio'
                     ? `${server.command} ${(server.args ?? []).join(' ')}`.trim()
                     : publicServerUrl(server.url) ?? redactManifestText(server.url ?? '')}
@@ -948,18 +948,18 @@ function McpSettings() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <Label>App URL</Label>
+            <Label htmlFor="app-url">App URL</Label>
             <div className="flex flex-col gap-2 sm:flex-row">
-              <Input readOnly value={appUrl} className="font-mono text-xs" />
+              <Input id="app-url" readOnly value={appUrl} className="font-mono text-xs" />
               <Button variant="outline" onClick={() => void copy(appUrl, 'App URL')}>
                 <Copy className="size-4" /> Copy
               </Button>
             </div>
           </div>
           <div className="space-y-2">
-            <Label>Agent manifest URL</Label>
+            <Label htmlFor="manifest-url">Agent manifest URL</Label>
             <div className="flex flex-col gap-2 sm:flex-row">
-              <Input readOnly value={manifestUrl} className="font-mono text-xs" />
+              <Input id="manifest-url" readOnly value={manifestUrl} className="font-mono text-xs" />
               <Button variant="outline" onClick={() => void copy(manifestUrl, 'Manifest URL')}>
                 <Copy className="size-4" /> Copy
               </Button>
@@ -1036,6 +1036,12 @@ export function Settings() {
         </TabsContent>
         <TabsContent value="mcp" forceMount className="mt-4 data-[state=inactive]:hidden">
           <McpSettings />
+        </TabsContent>
+        <TabsContent value="invalid" className="mt-4">
+          <Alert variant="destructive">
+            <AlertTitle>Unknown settings tab</AlertTitle>
+            <AlertDescription>Choose LLM, Skills or MCP from the tab list.</AlertDescription>
+          </Alert>
         </TabsContent>
       </Tabs>
       </main>

@@ -137,4 +137,31 @@ describe('redactManifestText', () => {
     expect(redactManifestText('https://example.test/path|token=secret')).not.toContain('secret');
     expect(redactManifestText('See https://example.test/path for details.')).toBe('See https://example.test for details.');
   });
+
+  it('redacts URL credentials and query tokens from every exported metadata field', () => {
+    const state: AgentState = {
+      llm: null,
+      skills: [{
+        id: 'skill-2',
+        name: 'https://user:pass@skills.example.test/private?token=name-secret',
+        description: 'Imported from https://user:pass@skills.example.test/private?token=description-secret',
+        format: 'text',
+        content: 'private-content',
+        source: 'url',
+      }],
+      mcpServers: [{
+        id: 'mcp-2',
+        name: 'https://user:pass@mcp.example.test/rpc?token=server-name-secret',
+        type: 'http',
+        url: 'https://user:pass@mcp.example.test/rpc?token=server-url-secret',
+      }],
+    };
+
+    const manifest = JSON.stringify(buildAgentManifest(state));
+    for (const secret of ['user:pass', 'name-secret', 'description-secret', 'server-name-secret', 'server-url-secret']) {
+      expect(manifest).not.toContain(secret);
+    }
+    expect(manifest).toContain('https://skills.example.test');
+    expect(manifest).toContain('https://mcp.example.test');
+  });
 });

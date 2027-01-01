@@ -13,7 +13,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
   - Concurrent stdout/stderr capture, timeouts, output limits, and shell-quoted arguments.
 - **Xposed / LSPosed / Vector**
   - Legacy Xposed API 82 entry point and libxposed API 102 variant.
-  - Quick Functions for root hiding, package hiding, screenshot detection, version spoofing, dialogs, overlays, and tracking controls.
+  - Self-process hook lab for root hiding, package hiding, screenshot flags, version spoofing, dialogs, overlays, and tracking controls. This build does not inject third-party apps.
   - Live module state with PID validation and atomic persistence.
 - **Frida + device toolchain**
   - Frida server control and status checks.
@@ -24,7 +24,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
 - **AI agent**
   - OpenAI-compatible APIs, Anthropic, Hugging Face Inference, custom endpoints, and local llama.cpp.
   - API keys stored in Keystore-backed secure storage on Android.
-  - Saved agent skills, bounded context/tool output, cancellation, and approval dialogs for privileged or state-changing tools.
+  - Saved agent skills, bounded context/tool output, cancellation of agent/HTTP waits and privileged child processes, and approval dialogs for privileged or state-changing tools.
   - Local GGUF download from Hugging Face and `llama-server` startup on `127.0.0.1:8080`.
   - Optional publisher-provided SHA-256 verification before a downloaded GGUF replaces the final model file.
 - **MCP**
@@ -160,7 +160,9 @@ PR #4 and PR #5 are merged. This follow-up addresses Cubic's latest re-review fi
 - Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. The AVD smoke does not substitute for those device-specific checks.
 - The libxposed API 102 release variant was not rebuilt in this follow-up and remains **NO MEDIDO**; the default legacy variant was built with R8.
 - MCP SSE/stdio transports are configuration-only in this build.
+- The Xposed module is a self-process hook lab. It intentionally returns early for every package except `com.jsxposedx.web`; third-party app injection is not implemented.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
+- Stop destroys root/Shizuku child processes and aborts agent/HTTP waits. Native HTTP requests and Termux commands already dispatched may continue until their timeout because those APIs do not expose reliable cancellation.
 - The community repository tab is a placeholder for external registries.
 - Local inference performance depends on device RAM, CPU/GPU backend, model size, and Android power management.
 - Android backup is disabled to protect credentials and private agent state.

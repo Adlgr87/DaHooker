@@ -129,6 +129,10 @@ public class PrivilegesPlugin extends Plugin {
     @PluginMethod
     public void exec(PluginCall call) {
         String command = call.getString("command", "");
+        String executionId = call.getString("executionId", "");
+        if (executionId == null || executionId.isEmpty()) {
+            executionId = UUID.randomUUID().toString();
+        }
         JSArray args = call.getArray("args", new JSArray());
         int timeoutMs = boundedInt(call.getInt("timeoutMs", DEFAULT_TIMEOUT_MS), 1_000, MAX_TIMEOUT_MS);
         int maxOutputBytes = boundedInt(
@@ -223,7 +227,7 @@ public class PrivilegesPlugin extends Plugin {
                 result.put("ok", finished && !execution.cancelled && process.exitValue() == 0);
                 result.put("stdout", stdout.getText());
                 result.put("stderr", stderr.getText());
-                result.put("exitCode", finished ? process.exitValue() : -1);
+                result.put("exitCode", cancelled ? -1 : finished ? process.exitValue() : -1);
                 result.put("shell", shell);
                 result.put("timedOut", !finished && !execution.cancelled);
                 result.put("cancelled", execution.cancelled);

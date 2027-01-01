@@ -260,7 +260,7 @@ export default function Setup() {
               </div>
               <CardTitle>Toolchain</CardTitle>
               <CardDescription>
-                Installed tools are verified on-device. Missing tools can be installed from the project screen.
+                Installed tools are verified on-device. Missing tools can be installed from Home → Device toolkit.
               </CardDescription>
             </CardHeader>
             <CardContent>
