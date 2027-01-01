@@ -35,7 +35,7 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 /**
- * JsxposedX Web — real Xposed hook entry point.
+ * DaHooker — real Xposed hook entry point.
  *
  * Loaded by LSPosed / Vector (or any classic Xposed framework, API 82) through
  * `assets/xposed_init`. The hooks read their configuration from
@@ -49,10 +49,11 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  */
 public class MainHook implements IXposedHookLoadPackage {
 
-    public static final String TAG = "JsxposedXWeb";
+    public static final String TAG = "DaHooker";
     private static final String PACKAGE = "com.jsxposedx.web";
     private static final String CONFIG_FILE = "xposed_config.json";
     private static final String STATE_FILE = "xposed_state.json";
+    private File appFilesDir;
     private final Map<Activity, View> overlays = new WeakHashMap<>();
 
     private static class Config {
@@ -71,6 +72,9 @@ public class MainHook implements IXposedHookLoadPackage {
     public void handleLoadPackage(LoadPackageParam lpparam) throws Throwable {
         if (lpparam == null || lpparam.packageName == null) return;
         if (!PACKAGE.equals(lpparam.packageName)) return;
+        if (lpparam.appInfo != null && lpparam.appInfo.dataDir != null) {
+            appFilesDir = new File(lpparam.appInfo.dataDir, "files");
+        }
 
         Config config = readConfig();
         List<String> applied = new ArrayList<>();
@@ -337,7 +341,7 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private void showTip(final Activity activity) {
-        final String text = "JsxposedX Web · hooking activo";
+        final String text = "DaHooker · hooking activo";
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 && Settings.canDrawOverlays(activity)) {
@@ -420,7 +424,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         if (lower.matches(".*(analytics|telemetry|crashlytics|firebase|ads|"
                             + "tracking|metrics|collect|logging|amplitude|mixpanel|segment).*")) {
                             param.setThrowable(
-                                new IOException("blocked by JsxposedX Web: " + host)
+                                new IOException("blocked by DaHooker: " + host)
                             );
                         }
                     }
@@ -434,17 +438,14 @@ public class MainHook implements IXposedHookLoadPackage {
     // ── config / state persistence ────────────────────────────────────────────
 
     private File filesDir() {
-        // This module currently scopes itself to com.jsxposedx.web, so the
-        // internal files directory is stable and does not require hidden
-        // android.app.ActivityThread APIs at compile time.
-        return new File("/data/data/" + PACKAGE + "/files");
+        return appFilesDir;
     }
 
     private Config readConfig() {
         Config config = new Config();
         try {
-            File file = new File(filesDir(), CONFIG_FILE);
-            if (!file.exists()) return config;
+            File file = appFilesDir != null ? new File(filesDir(), CONFIG_FILE) : null;
+            if (file == null || !file.exists()) return config;
             StringBuilder builder = new StringBuilder();
             try (FileReader reader = new FileReader(file)) {
                 char[] buffer = new char[4096];
@@ -482,6 +483,7 @@ public class MainHook implements IXposedHookLoadPackage {
             json.put("hooks", new JSONArray(applied));
             json.put("pid", android.os.Process.myPid());
             json.put("time", System.currentTimeMillis());
+            if (appFilesDir == null) throw new IOException("App files directory unavailable");
             File file = new File(filesDir(), STATE_FILE);
             File temporary = new File(filesDir(), STATE_FILE + ".tmp");
             try (FileOutputStream stream = new FileOutputStream(temporary, false)) {

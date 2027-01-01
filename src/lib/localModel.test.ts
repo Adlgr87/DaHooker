@@ -25,14 +25,19 @@ describe('local model commands', () => {
   it('builds resumable downloads and a loopback-only server command', () => {
     const url = 'https://huggingface.co/org/model/resolve/main/model-Q4_K_M.gguf';
     const download = buildLocalDownloadCommand(url);
-    expect(download).toContain('curl -fL --retry 3');
+    expect(download).toContain('curl -fL --retry 3 --retry-delay 2 -C - -o "$part" ' + shellQuote(url));
+    expect(download).toContain('sha256sum');
     expect(download).toContain(`${LOCAL_MODEL_DIR}/model-Q4_K_M.gguf`);
     expect(modelFileName(url)).toBe('model-Q4_K_M.gguf');
 
     const start = buildLocalStartCommand(url);
+    expect(start).not.toContain('&;');
     expect(start).toContain('llama-server');
     expect(start).toContain('--host 127.0.0.1 --port 8080');
     expect(start).toContain('--alias local');
+    expect(start).toContain('/proc/$oldpid/cmdline');
+    expect(start).toContain('http://127.0.0.1:8080/health');
     expect(buildLocalStopCommand()).toContain('llama-server.pid');
+    expect(buildLocalStopCommand()).toContain('/proc/$oldpid/cmdline');
   });
 });

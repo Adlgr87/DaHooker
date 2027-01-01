@@ -14,7 +14,7 @@ export type ShizukuPermission = 'granted' | 'denied' | 'unavailable';
 export interface PrivilegesCheck {
   /** True when a `su` binary is present on the device. */
   root: boolean;
-  /** True when `su -c id` confirmed uid=0. */
+  /** True when a supported `su` invocation confirmed uid=0. */
   rootVerified?: boolean;
   /** True when the Shizuku manager package is installed. */
   shizukuInstalled?: boolean;
@@ -35,6 +35,7 @@ export interface PrivilegesExecResult {
   exitCode: number;
   shell: PrivilegesShell;
   timedOut?: boolean;
+  cancelled?: boolean;
   truncated?: boolean;
   durationMs?: number;
 }
@@ -46,7 +47,9 @@ export interface PrivilegesPlugin {
     args?: string[];
     timeoutMs?: number;
     maxOutputBytes?: number;
+    operationId?: string;
   }): Promise<PrivilegesExecResult>;
+  cancelOperation(options: { operationId: string }): Promise<void>;
   requestShizukuPermission(): Promise<{
     granted: boolean;
     installed?: boolean;
@@ -67,6 +70,9 @@ const privilegesWeb: PrivilegesPlugin = {
     };
   },
   async exec() {
+    throw new Error('Privileges requires the native Android app (root or Shizuku).');
+  },
+  async cancelOperation() {
     throw new Error('Privileges requires the native Android app (root or Shizuku).');
   },
   async requestShizukuPermission() {

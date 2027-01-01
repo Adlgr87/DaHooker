@@ -57,6 +57,39 @@ describe('runAgentChat', () => {
       { type: 'tool_result', tool_use_id: 'tool-1', content: 'frida-server: installed' },
     ]);
   });
+
+  it('fails closed when a privileged tool has no approval handler', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'call-1',
+              type: 'function',
+              function: { name: 'exec_privileged', arguments: '{"command":"id"}' },
+            }],
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ message: { content: 'Approval is required.' } }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    const execPrivileged = vi.fn(async () => 'should not run');
+
+    await expect(runAgentChat(
+      { ...llm, provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
+      [{ role: 'user', content: 'run id' }],
+      { ...context, execPrivileged },
+    )).resolves.toBe('Approval is required.');
+
+    expect(execPrivileged).not.toHaveBeenCalled();
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(secondBody.messages.at(-1)?.content).toContain('requires approval');
+  });
 });
 
 describe('buildAgentManifest', () => {
@@ -86,6 +119,8 @@ describe('buildAgentManifest', () => {
     expect(manifest).not.toContain('url-secret');
     expect(manifest).not.toContain('private-skill-content');
     expect(manifest).toContain('Private skill');
-    expect(manifest).toContain('https://example.test/mcp');
+    expect(manifest).toContain('https://example.test');
+    expect(manifest).not.toContain('/mcp');
+    expect(manifest).not.toContain('user:pass');
   });
 });

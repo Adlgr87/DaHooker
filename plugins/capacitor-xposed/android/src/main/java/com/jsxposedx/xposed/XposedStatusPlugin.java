@@ -29,7 +29,6 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -37,7 +36,7 @@ import java.util.Map;
 import java.security.SecureRandom;
 
 /**
- * Capacitor bridge for the JsxposedX Web Xposed module and device integrations.
+ * Capacitor bridge for the DaHooker Xposed module and device integrations.
  *
  * - detectFrameworks(): scans installed packages for LSPosed / Vector / classic
  *   Xposed / EdXposed / Magisk / KernelSU / APatch / Shizuku / Termux / Frida.
@@ -79,6 +78,7 @@ public class XposedStatusPlugin extends Plugin {
 
     private PluginCall pendingTermuxCall;
     private String pendingTermuxCommand;
+    private String pendingTermuxOperationId;
     private boolean pendingTermuxWait;
     private int pendingTermuxTimeout;
     private final Map<Integer, TermuxExecution> termuxExecutions = new HashMap<>();
@@ -89,6 +89,8 @@ public class XposedStatusPlugin extends Plugin {
     private static class TermuxExecution {
         PluginCall call;
         String token;
+        String operationId;
+        String pidFile;
         Handler handler;
         Runnable timeout;
     }
@@ -111,17 +113,19 @@ public class XposedStatusPlugin extends Plugin {
                     return;
                 }
                 int err = result.getInt("err", -1);
-                if (err != -1) {
+                if (err != 0) {
                     execution.call.reject("Termux error: " + result.getString("errmsg", "unknown error"));
                     return;
                 }
+                String stdout = result.getString("stdout", "");
+                String stderr = result.getString("stderr", "");
                 JSObject response = new JSObject();
                 response.put("queued", false);
-                response.put("stdout", result.getString("stdout", ""));
-                response.put("stderr", result.getString("stderr", ""));
+                response.put("stdout", stdout);
+                response.put("stderr", stderr);
                 response.put("exitCode", result.getInt("exitCode", -1));
-                response.put("stdoutTruncated", result.getInt("stdout_original_length", 0) > 100_000);
-                response.put("stderrTruncated", result.getInt("stderr_original_length", 0) > 100_000);
+                response.put("stdoutTruncated", bundleLength(result, "stdout_original_length") > (stdout == null ? 0 : stdout.length()));
+                response.put("stderrTruncated", bundleLength(result, "stderr_original_length") > (stderr == null ? 0 : stderr.length()));
                 execution.call.resolve(response);
             }
         };
@@ -145,10 +149,13 @@ public class XposedStatusPlugin extends Plugin {
         }
         for (TermuxExecution execution : termuxExecutions.values()) {
             execution.handler.removeCallbacks(execution.timeout);
+            queueTermuxKill(execution.pidFile);
             execution.call.reject("DaHooker closed before Termux returned");
         }
         termuxExecutions.clear();
         pendingTermuxCall = null;
+        pendingTermuxCommand = null;
+        pendingTermuxOperationId = null;
         super.handleOnDestroy();
     }
 
@@ -281,6 +288,19 @@ public class XposedStatusPlugin extends Plugin {
         }
         boolean waitForResult = call.getBoolean("waitForResult", true);
         int timeoutMs = Math.max(1_000, Math.min(600_000, call.getInt("timeoutMs", 120_000)));
+        String operationId = call.getString("operationId");
+        if (operationId == null || operationId.isEmpty()) {
+            operationId = "termux-" + java.util.UUID.randomUUID();
+        } else if (!operationId.matches("[A-Za-z0-9_-]{1,128}")) {
+            call.reject("Invalid operationId");
+            return;
+        }
+        for (TermuxExecution execution : termuxExecutions.values()) {
+            if (operationId.equals(execution.operationId)) {
+                call.reject("A Termux execution with this operationId is already active");
+                return;
+            }
+        }
         try {
             if (!isInstalled(TERMUX_PACKAGE)) {
                 call.reject("Termux is not installed");
@@ -288,8 +308,13 @@ public class XposedStatusPlugin extends Plugin {
             }
             if (getContext().checkSelfPermission(TERMUX_RUN_PERMISSION)
                 != PackageManager.PERMISSION_GRANTED) {
+                if (pendingTermuxCall != null) {
+                    call.reject("Another Termux permission request is pending");
+                    return;
+                }
                 pendingTermuxCall = call;
                 pendingTermuxCommand = command;
+                pendingTermuxOperationId = operationId;
                 pendingTermuxWait = waitForResult;
                 pendingTermuxTimeout = timeoutMs;
                 getActivity().runOnUiThread(() ->
@@ -300,7 +325,7 @@ public class XposedStatusPlugin extends Plugin {
                 );
                 return;
             }
-            startTermuxCommand(call, command, waitForResult, timeoutMs);
+            startTermuxCommand(call, command, waitForResult, timeoutMs, operationId);
         } catch (Exception e) {
             call.reject("runInTermux failed: " + e.getMessage(), e);
         }
@@ -319,27 +344,35 @@ public class XposedStatusPlugin extends Plugin {
         }
         PluginCall call = pendingTermuxCall;
         String command = pendingTermuxCommand;
+        String operationId = pendingTermuxOperationId;
         boolean waitForResult = pendingTermuxWait;
         int timeoutMs = pendingTermuxTimeout;
         pendingTermuxCall = null;
         pendingTermuxCommand = null;
+        pendingTermuxOperationId = null;
         if (call == null) return;
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (!granted) {
             call.reject("Termux denied the RUN_COMMAND permission");
             return;
         }
-        startTermuxCommand(call, command, waitForResult, timeoutMs);
+        startTermuxCommand(call, command, waitForResult, timeoutMs, operationId);
     }
 
-    private void startTermuxCommand(PluginCall call, String command, boolean waitForResult, int timeoutMs) {
+    private void startTermuxCommand(
+        PluginCall call,
+        String command,
+        boolean waitForResult,
+        int timeoutMs,
+        String operationId
+    ) {
         Integer startedId = null;
         TermuxExecution startedExecution = null;
         try {
             String base = "/data/data/" + TERMUX_PACKAGE + "/files";
-            ArrayList<String> arguments = new ArrayList<>();
-            arguments.add("-c");
-            arguments.add(command);
+            String pidFile = waitForResult && operationId != null ? termuxPidFile(operationId) : null;
+            String effectiveCommand = pidFile != null ? wrapTermuxCommand(command, pidFile) : command;
+            String[] arguments = { "-c", effectiveCommand };
 
             Intent intent = new Intent("com.termux.RUN_COMMAND");
             intent.setComponent(ComponentName.unflattenFromString(TERMUX_SERVICE));
@@ -372,12 +405,15 @@ public class XposedStatusPlugin extends Plugin {
                 TermuxExecution execution = new TermuxExecution();
                 execution.call = call;
                 execution.token = token;
+                execution.operationId = operationId;
+                execution.pidFile = pidFile;
                 execution.handler = new Handler(Looper.getMainLooper());
                 termuxExecutions.put(id, execution);
                 startedId = id;
                 startedExecution = execution;
                 execution.timeout = () -> {
                     if (termuxExecutions.remove(id) != null) {
+                        queueTermuxKill(pidFile);
                         call.reject("Termux command timed out after " + timeoutMs + " ms");
                     }
                 };
@@ -385,7 +421,7 @@ public class XposedStatusPlugin extends Plugin {
             }
 
             getContext().startService(intent);
-            if (!waitForResult) {
+            if (!waitForResult && call != null) {
                 JSObject response = new JSObject();
                 response.put("queued", true);
                 call.resolve(response);
@@ -395,8 +431,77 @@ public class XposedStatusPlugin extends Plugin {
                 termuxExecutions.remove(startedId);
                 startedExecution.handler.removeCallbacks(startedExecution.timeout);
             }
-            call.reject("runInTermux failed: " + e.getMessage(), e);
+            if (call != null) call.reject("runInTermux failed: " + e.getMessage(), e);
         }
+    }
+
+    @PluginMethod
+    public void cancelOperation(PluginCall call) {
+        String operationId = call.getString("operationId", "");
+        if (pendingTermuxCall != null && operationId.equals(pendingTermuxOperationId)) {
+            PluginCall pending = pendingTermuxCall;
+            pendingTermuxCall = null;
+            pendingTermuxCommand = null;
+            pendingTermuxOperationId = null;
+            pending.reject("Termux command cancelled before permission returned");
+            call.resolve();
+            return;
+        }
+        for (Map.Entry<Integer, TermuxExecution> entry : termuxExecutions.entrySet()) {
+            TermuxExecution execution = entry.getValue();
+            if (execution.operationId == null || !execution.operationId.equals(operationId)) continue;
+            termuxExecutions.remove(entry.getKey());
+            execution.handler.removeCallbacks(execution.timeout);
+            queueTermuxKill(execution.pidFile);
+            execution.call.reject("Termux command cancelled");
+            call.resolve();
+            return;
+        }
+        call.reject("Unknown operationId");
+    }
+
+    private static String termuxPidFile(String operationId) {
+        return "/data/data/" + TERMUX_PACKAGE + "/files/home/.dahooker/termux/" + operationId + ".pid";
+    }
+
+    private static String wrapTermuxCommand(String command, String pidFile) {
+        return "__dahooker_pid_file=" + shellQuote(pidFile) + "\n"
+            + "mkdir -p \"$(dirname \"$__dahooker_pid_file\")\"\n"
+            + "printf '%s\\n' \"$$\" > \"$__dahooker_pid_file\"\n"
+            + "trap 'rm -f \"$__dahooker_pid_file\"' EXIT\n"
+            + command;
+    }
+
+    private void queueTermuxKill(String pidFile) {
+        if (pidFile == null) return;
+        String script = "i=0\n"
+            + "while [ ! -f " + shellQuote(pidFile) + " ] && [ \"$i\" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done\n"
+            + "if [ -f " + shellQuote(pidFile) + " ]; then\n"
+            + "  pid=$(cat " + shellQuote(pidFile) + " 2>/dev/null || true)\n"
+            + "  case \"$pid\" in ''|*[!0-9]*) ;; *)\n"
+            + "    kill_tree() { parent=\"$1\"; for stat in /proc/[0-9]*/stat; do "
+            + "[ -r \"$stat\" ] || continue; rest=${stat##*) }; set -- $rest; "
+            + "[ \"$2\" = \"$parent\" ] || continue; child=${stat#/proc/}; child=${child%/stat}; "
+            + "kill_tree \"$child\"; done; kill -TERM \"$parent\" 2>/dev/null || true; "
+            + "kill -KILL \"$parent\" 2>/dev/null || true; }\n"
+            + "    kill_tree \"$pid\"\n"
+            + "  ;; esac\n"
+            + "  rm -f " + shellQuote(pidFile) + "\n"
+            + "fi";
+        startTermuxCommand(null, script, false, 1_000, null);
+    }
+
+    private static int bundleLength(Bundle bundle, String key) {
+        try {
+            String value = bundle.getString(key, "0");
+            return value == null ? 0 : Integer.parseInt(value);
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     private boolean isInstalled(String pkg) {

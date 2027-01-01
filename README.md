@@ -7,7 +7,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
 ## Current capabilities
 
 - **Root + Shizuku**
-  - Root verification with `su -c id`.
+  - Root verification with the device's supported `su` syntax.
   - Shizuku permission flow and privileged process execution.
   - Normal-shell fallback when neither root nor Shizuku is available.
   - Concurrent stdout/stderr capture, timeouts, output limits, and shell-quoted arguments.

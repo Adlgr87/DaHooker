@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/useToast';
 import { useXposed } from '@/hooks/useXposed';
 import { httpText } from '@/lib/http';
 import { testHttpMcpServer } from '@/lib/mcp';
+import { parseHttpUrl, publicServerUrl, redactManifestText, safeRemoteSkillName } from '@/lib/urls';
 import {
   buildLocalDownloadCommand,
   buildLocalInstallCommand,
@@ -110,6 +111,16 @@ function LlmSettings() {
       });
       return;
     }
+    try {
+      parseHttpUrl(form.baseUrl, 'LLM base URL');
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Invalid base URL',
+        description: error instanceof Error ? error.message : 'Enter an HTTP or HTTPS URL.',
+      });
+      return;
+    }
     setLLM({ ...form, baseUrl: form.baseUrl.trim(), model: form.model.trim() });
     toast({
       title: 'LLM saved',
@@ -194,13 +205,14 @@ function LlmSettings() {
     setLocalMessage(null);
     try {
       if (!xposed.isNative) throw new Error('Local runtime control requires the Android app.');
-      const commands = {
-        install: buildLocalInstallCommand(),
-        download: buildLocalDownloadCommand(modelUrl),
-        start: buildLocalStartCommand(modelUrl),
-        stop: buildLocalStopCommand(),
-      };
-      const result = await xposed.runInTermux(commands[action], {
+      const command = action === 'install'
+        ? buildLocalInstallCommand()
+        : action === 'download'
+          ? buildLocalDownloadCommand(modelUrl)
+          : action === 'start'
+            ? buildLocalStartCommand(modelUrl)
+            : buildLocalStopCommand();
+      const result = await xposed.runInTermux(command, {
         waitForResult: action !== 'start',
         timeoutMs: 600_000,
       });
@@ -213,7 +225,7 @@ function LlmSettings() {
       } else {
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
         setLocalMessage({
-          ok: (result.exitCode ?? 0) === 0,
+          ok: result.exitCode === 0,
           text: `exit=${result.exitCode ?? 'unknown'}${output ? `\n${output}` : ''}`,
         });
       }
@@ -476,11 +488,18 @@ function SkillsSettings() {
   const importUrl = async () => {
     if (!url.trim()) return;
     try {
-      const response = await fetch(url.trim());
-      if (!response.ok) {
-        throw new Error(`${response.status} ${response.statusText}`);
+      const parsed = parseHttpUrl(url, 'Skill URL');
+      if (parsed.username || parsed.password) {
+        throw new Error('Skill URL must not contain embedded credentials');
       }
-      const text = await response.text();
+      const response = await httpText(parsed.toString(), {
+        timeoutMs: 30_000,
+        maxResponseBytes: 1024 * 1024,
+      });
+      if (!response.ok) {
+        throw new Error(`${response.status} Request failed`);
+      }
+      const text = response.text;
       let jsonSkills: AgentSkill[] | null = null;
       try {
         jsonSkills = parseSkillJson(text);
@@ -494,12 +513,10 @@ function SkillsSettings() {
         return;
       }
       const detected = urlFormat === 'auto' ? detectSkillFormat(text) : urlFormat;
-      const derivedName =
-        url.split('/').filter(Boolean).pop()?.replace(/\.[a-z0-9]+$/i, '') || 'remote-skill';
       const skill: AgentSkill = {
         id: createAgentId('skill'),
-        name: derivedName,
-        description: `Imported from ${url.trim()}`,
+        name: safeRemoteSkillName(parsed.toString()),
+        description: `Imported from ${publicServerUrl(parsed.toString()) ?? parsed.hostname}`,
         format: detected,
         content: text,
         source: 'url',
@@ -739,15 +756,24 @@ function McpSettings() {
 
   const addUrl = () => {
     if (!url.trim()) return;
-    const server: MCPServer = {
-      id: createAgentId('mcp'),
-      name: url.trim(),
-      type: urlType,
-      url: url.trim(),
-    };
-    addMcpServer(server);
-    toast({ title: 'MCP server added', description: `${urlType} · ${url.trim()}` });
-    setUrl('');
+    try {
+      const parsed = parseHttpUrl(url, 'MCP server URL');
+      const server: MCPServer = {
+        id: createAgentId('mcp'),
+        name: publicServerUrl(parsed.toString()) ?? parsed.hostname,
+        type: urlType,
+        url: parsed.toString(),
+      };
+      addMcpServer(server);
+      toast({ title: 'MCP server added', description: `${urlType} · ${server.name}` });
+      setUrl('');
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Invalid MCP URL',
+        description: error instanceof Error ? error.message : 'Enter an HTTP or HTTPS URL.',
+      });
+    }
   };
 
   const testServer = async (server: MCPServer) => {
@@ -782,8 +808,8 @@ function McpSettings() {
           <h3 className="font-medium">MCP connections</h3>
           <p className="text-sm text-muted-foreground">
             HTTP MCP servers are initialized when the AI agent runs, and their tools
-            require approval before execution. SSE and stdio configurations are stored
-            for export but are not executed by this build.
+            require approval before execution. SSE and stdio configurations stay
+            in private app state; the public manifest lists only sanitized metadata.
           </p>
         </div>
         <Badge variant="secondary">{state.mcpServers.length} server(s)</Badge>
@@ -795,7 +821,7 @@ function McpSettings() {
             <Card key={server.id} className="gap-2">
               <CardHeader className="gap-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="font-mono text-sm">{server.name}</CardTitle>
+                  <CardTitle className="font-mono text-sm">{redactManifestText(server.name)}</CardTitle>
                   <div className="flex items-center gap-2">
                     <Badge variant="outline">{server.type}</Badge>
                     {server.type === 'http' && (
@@ -825,7 +851,7 @@ function McpSettings() {
                 <CardDescription className="font-mono text-xs">
                   {server.type === 'stdio'
                     ? `${server.command} ${(server.args ?? []).join(' ')}`.trim()
-                    : server.url}
+                    : publicServerUrl(server.url) ?? redactManifestText(server.url ?? '')}
                 </CardDescription>
                 {testResults[server.id] && (
                   <p className="text-xs text-muted-foreground">{testResults[server.id]}</p>
@@ -955,18 +981,27 @@ function McpSettings() {
 
 export function Settings() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get('tab') ?? 'llm';
+  const requestedTab = searchParams.get('tab') ?? 'llm';
+  const tab = ['llm', 'skills', 'mcp'].includes(requestedTab) ? requestedTab : 'invalid';
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
-      <main className="container py-8">
+      <main id="main-content" tabIndex={-1} className="container py-8">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">Settings</h1>
         <p className="text-sm text-muted-foreground">
           Configure your LLM, manage agent skills, and wire up MCP connections.
         </p>
       </div>
+      {tab === 'invalid' && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertTitle>Unknown settings tab</AlertTitle>
+          <AlertDescription>
+            Choose LLM, Skills or MCP from the navigation above.
+          </AlertDescription>
+        </Alert>
+      )}
       <Tabs value={tab} onValueChange={(value) => setSearchParams({ tab: value })}>
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="llm" className="gap-1.5">
@@ -979,13 +1014,13 @@ export function Settings() {
             <Plug className="size-4" /> MCP
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="llm" className="mt-4">
+        <TabsContent value="llm" forceMount className="mt-4 data-[state=inactive]:hidden">
           <LlmSettings />
         </TabsContent>
-        <TabsContent value="skills" className="mt-4">
+        <TabsContent value="skills" forceMount className="mt-4 data-[state=inactive]:hidden">
           <SkillsSettings />
         </TabsContent>
-        <TabsContent value="mcp" className="mt-4">
+        <TabsContent value="mcp" forceMount className="mt-4 data-[state=inactive]:hidden">
           <McpSettings />
         </TabsContent>
       </Tabs>

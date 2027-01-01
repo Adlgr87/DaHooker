@@ -21,7 +21,7 @@ include ':capacitor-secure-storage-plugin'
 project(':capacitor-secure-storage-plugin').projectDir = new File('../node_modules/capacitor-secure-storage-plugin/android')
 
 include ':capacitor-privileges'
-project(':capacitor-privileges').projectDir = new File('../node_modules/capacitor-privileges/android')
+project(':capacitor-privileges').projectDir = new File('../plugins/capacitor-privileges/android')
 
 include ':capacitor-xposed'
-project(':capacitor-xposed').projectDir = new File('../node_modules/capacitor-xposed/android')
+project(':capacitor-xposed').projectDir = new File('../plugins/capacitor-xposed/android')

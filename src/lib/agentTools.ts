@@ -1,6 +1,7 @@
 import type { AgentSkill, LLMConfig, MCPServer } from '@/lib/agentTypes';
 import { httpText } from '@/lib/http';
 import { connectHttpMcpServers, type HttpMCPClient, type MCPToolDefinition } from '@/lib/mcp';
+import { parseHttpUrl, redactManifestText } from '@/lib/urls';
 
 const DEFAULT_SYSTEM_PROMPT = [
   'You are DaHooker, an Android reverse-engineering assistant running on the user\'s device.',
@@ -28,14 +29,14 @@ export interface AgentToolContext {
   signal?: AbortSignal;
   mcpServers?: MCPServer[];
   requestApproval?: (request: { name: string; args: Record<string, unknown> }) => Promise<boolean>;
-  execPrivileged: (command: string) => Promise<string>;
-  runTermux: (command: string) => Promise<string>;
-  checkToolchain: () => Promise<string>;
-  installTool: (id: string) => Promise<string>;
+  execPrivileged: (command: string, options?: { signal?: AbortSignal }) => Promise<string>;
+  runTermux: (command: string, options?: { signal?: AbortSignal }) => Promise<string>;
+  checkToolchain: (options?: { signal?: AbortSignal }) => Promise<string>;
+  installTool: (id: string, options?: { signal?: AbortSignal }) => Promise<string>;
   xposedStatus: () => Promise<string>;
   toggleHook: (hook: string) => Promise<string>;
-  fridaControl: (action: 'start' | 'stop' | 'status') => Promise<string>;
-  analyzeSo: (path: string) => Promise<string>;
+  fridaControl: (action: 'start' | 'stop' | 'status', options?: { signal?: AbortSignal }) => Promise<string>;
+  analyzeSo: (path: string, options?: { signal?: AbortSignal }) => Promise<string>;
 }
 
 export const HOOK_KEYS = [
@@ -99,7 +100,7 @@ const TOOL_DEFINITIONS: AgentTool[] = [
     function: {
       name: 'check_toolchain',
       description:
-        'Verify which reverse-engineering tools are installed on the device (frida-server, apktool, jadx, aapt, zipalign, apksigner, adb, lspctl, busybox).',
+        'Verify which reverse-engineering tools are installed on the device (frida-server, frida-tools, apktool, jadx, aapt, zipalign, apksigner, adb, lspctl, busybox, llama-cpp, rizin).',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -128,6 +129,7 @@ const TOOL_DEFINITIONS: AgentTool[] = [
               'git',
               'python',
               'binutils',
+              'llama-cpp',
               'rizin',
             ],
           },
@@ -204,6 +206,16 @@ const MAX_TOOL_OUTPUT_CHARS = 24_000;
 const MAX_HISTORY_MESSAGES = 12;
 const MAX_MESSAGE_CHARS = 48_000;
 const MAX_SKILL_CHARS = 12_000;
+const MAX_SYSTEM_CHARS = 8_000;
+const MAX_TOTAL_CONTEXT_CHARS = 64_000;
+const LOCAL_CONTEXT_CHARS = 12_000;
+const MAX_TOOL_CALLS_PER_ROUND = 16;
+
+function asToolArgs(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
 
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -219,16 +231,100 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-function boundedMessages(messages: ChatMessage[]): ChatMessage[] {
-  return messages.slice(-MAX_HISTORY_MESSAGES).map((message) => ({
-    ...message,
-    content: message.content.slice(0, MAX_MESSAGE_CHARS),
-  }));
+function boundedMessages(messages: ChatMessage[], budget: number): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  let remaining = Math.max(0, budget);
+  const recent = messages.slice(-MAX_HISTORY_MESSAGES);
+  for (let index = recent.length - 1; index >= 0 && remaining > 0; index -= 1) {
+    const message = recent[index];
+    const content = message.content.slice(0, Math.min(MAX_MESSAGE_CHARS, remaining));
+    result.unshift({ ...message, content });
+    remaining -= content.length;
+  }
+  return result;
 }
 
-function truncateToolOutput(output: string): string {
-  if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
-  return `${output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n\n[output truncated at ${MAX_TOOL_OUTPUT_CHARS} characters]`;
+function buildSystemPrompt(baseSystem: string, skills: AgentSkill[] | undefined): string {
+  const base = baseSystem.slice(0, MAX_SYSTEM_CHARS / 2);
+  const skillText = (skills ?? [])
+    .filter((skill) => skill.content.trim())
+    .slice(0, 8)
+    .map((skill) => `## Skill: ${skill.name}\n${skill.description ? `${skill.description}\n` : ''}${skill.content.slice(0, MAX_SKILL_CHARS)}`)
+    .join('\n\n');
+  const header = skillText ? '# User-provided agent skills\n' : '';
+  const available = Math.max(0, MAX_SYSTEM_CHARS - base.length - header.length);
+  return [base, skillText ? `${header}${skillText.slice(0, available)}` : '']
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function truncateToolOutput(output: string, maxChars: number): string {
+  if (output.length <= maxChars) return output;
+  return `${output.slice(0, maxChars)}\n\n[output truncated at ${maxChars} characters]`;
+}
+
+function fitOpenAIHistory(history: Array<Record<string, unknown>>, budget: number): Array<Record<string, unknown>> {
+  const system = history[0]?.role === 'system' ? [history[0]] : [];
+  const rest = history.slice(system.length);
+  const groups: Array<Array<Record<string, unknown>>> = [];
+  for (let index = 0; index < rest.length;) {
+    const item = rest[index];
+    if (item.role === 'tool') {
+      index += 1;
+      continue;
+    }
+    const group = [item];
+    index += 1;
+    if (item.role === 'assistant' && Array.isArray(item.tool_calls)) {
+      while (index < rest.length && rest[index].role === 'tool') {
+        group.push(rest[index]);
+        index += 1;
+      }
+    }
+    groups.push(group);
+  }
+
+  let remaining = budget - JSON.stringify(system).length;
+  const selected: Array<Record<string, unknown>> = [];
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const size = JSON.stringify(groups[index]).length;
+    if (size > remaining) break;
+    selected.unshift(...groups[index]);
+    remaining -= size;
+  }
+  while (selected.length > 0 && selected[0].role !== 'user') selected.shift();
+  return [...system, ...selected];
+}
+
+function fitAnthropicConversation(
+  conversation: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }>,
+  budget: number,
+): Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> {
+  const groups: Array<Array<{ role: 'user' | 'assistant'; content: string | unknown[] }>> = [];
+  for (let index = 0; index < conversation.length;) {
+    const item = conversation[index];
+    const hasToolUse = item.role === 'assistant'
+      && Array.isArray(item.content)
+      && item.content.some((block) => typeof block === 'object' && block !== null && 'type' in block && block.type === 'tool_use');
+    if (hasToolUse && index + 1 < conversation.length && conversation[index + 1].role === 'user') {
+      groups.push([item, conversation[index + 1]]);
+      index += 2;
+    } else {
+      groups.push([item]);
+      index += 1;
+    }
+  }
+
+  let remaining = budget;
+  const selected: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> = [];
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const size = JSON.stringify(groups[index]).length;
+    if (size > remaining) break;
+    selected.unshift(...groups[index]);
+    remaining -= size;
+  }
+  while (selected.length > 0 && selected[0].role !== 'user') selected.shift();
+  return selected;
 }
 
 const APPROVAL_REQUIRED_TOOLS = new Set<string>([
@@ -253,25 +349,39 @@ function safeToolPart(value: string): string {
 async function resolveTools(
   context: AgentToolContext,
   signal?: AbortSignal,
-): Promise<{ definitions: AgentTool[]; mcpTools: MCPToolRegistry }> {
+): Promise<{ definitions: AgentTool[]; mcpTools: MCPToolRegistry; clients: HttpMCPClient[] }> {
   const mcpTools: MCPToolRegistry = new Map();
   const definitions: AgentTool[] = [];
-  const clients = await connectHttpMcpServers(context.mcpServers ?? [], signal);
-  for (const client of clients) {
-    for (const tool of client.tools) {
-      const callName = `mcp__${safeToolPart(client.server.id)}__${safeToolPart(tool.name)}`;
-      mcpTools.set(callName, { client, tool });
-      definitions.push({
-        type: 'function',
-        function: {
-          name: callName,
-          description: `[MCP: ${client.server.name}] ${tool.description ?? tool.name}`,
-          parameters: tool.inputSchema as JsonSchema,
-        },
-      });
+  const clients: HttpMCPClient[] = [];
+  for (const server of (context.mcpServers ?? []).filter((item) => item.type === 'http')) {
+    try {
+      const connected = await connectHttpMcpServers([server], signal);
+      clients.push(...connected);
+    } catch {
+      // One offline or malformed server must not disable the remaining agent.
+      continue;
     }
   }
-  return { definitions: [...TOOL_DEFINITIONS, ...definitions], mcpTools };
+  try {
+    for (const client of clients) {
+      for (const tool of client.tools) {
+        const callName = `mcp__${mcpTools.size}__${safeToolPart(tool.name).slice(0, 40)}`;
+        mcpTools.set(callName, { client, tool });
+        definitions.push({
+          type: 'function',
+          function: {
+            name: callName,
+            description: `[MCP: ${redactManifestText(client.server.name)}] ${tool.description ?? tool.name}`,
+            parameters: tool.inputSchema as JsonSchema,
+          },
+        });
+      }
+    }
+    return { definitions: [...TOOL_DEFINITIONS, ...definitions], mcpTools, clients };
+  } catch (error) {
+    await Promise.allSettled(clients.map((client) => client.close(signal)));
+    throw error;
+  }
 }
 
 async function executeTool(
@@ -282,7 +392,8 @@ async function executeTool(
 ): Promise<string> {
   const mcpTool = mcpTools?.get(name);
   const requiresApproval = APPROVAL_REQUIRED_TOOLS.has(name) || Boolean(mcpTool);
-  if (requiresApproval && context.requestApproval) {
+  if (requiresApproval) {
+    if (!context.requestApproval) return `Tool call requires approval: ${name}`;
     const approved = await abortable(
       context.requestApproval({ name, args }),
       context.signal,
@@ -296,13 +407,13 @@ async function executeTool(
   return abortable((async () => {
     switch (name as ToolName) {
       case 'exec_privileged':
-        return context.execPrivileged(String(args.command ?? ''));
+        return context.execPrivileged(String(args.command ?? ''), { signal: context.signal });
       case 'run_termux':
-        return context.runTermux(String(args.command ?? ''));
+        return context.runTermux(String(args.command ?? ''), { signal: context.signal });
       case 'check_toolchain':
-        return context.checkToolchain();
+        return context.checkToolchain({ signal: context.signal });
       case 'install_tool':
-        return context.installTool(String(args.tool_id ?? ''));
+        return context.installTool(String(args.tool_id ?? ''), { signal: context.signal });
       case 'xposed_status':
         return context.xposedStatus();
       case 'toggle_hook':
@@ -310,9 +421,10 @@ async function executeTool(
       case 'frida_control':
         return context.fridaControl(
           (args.action as 'start' | 'stop' | 'status') ?? 'status',
+          { signal: context.signal },
         );
       case 'analyze_so':
-        return context.analyzeSo(String(args.path ?? ''));
+        return context.analyzeSo(String(args.path ?? ''), { signal: context.signal });
       default:
         return `Unknown tool: ${String(name)}`;
     }
@@ -320,11 +432,11 @@ async function executeTool(
 }
 
 function normalizeBaseUrl(baseUrl: string, provider: LLMConfig['provider']): string {
-  const trimmed = baseUrl.replace(/\/+$/, '');
-  if (provider === 'anthropic') {
-    return trimmed || 'https://api.anthropic.com';
-  }
-  return trimmed || 'https://api.openai.com/v1';
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const fallback = provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
+  const value = trimmed || fallback;
+  parseHttpUrl(value, 'LLM base URL');
+  return value;
 }
 
 interface OpenAIToolCall {
@@ -343,25 +455,25 @@ export async function runAgentChat(
   options: { maxRounds?: number; skills?: AgentSkill[]; signal?: AbortSignal } = {},
 ): Promise<string> {
   const maxRounds = options.maxRounds ?? 6;
-  const signal = options.signal;
+  const signal = options.signal ?? context.signal;
   throwIfAborted(signal);
   const base = normalizeBaseUrl(llm.baseUrl, llm.provider);
   const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
-  const skillText = (options.skills ?? [])
-    .filter((skill) => skill.content.trim())
-    .slice(0, 8)
-    .map((skill) => `## Skill: ${skill.name}\n${skill.description ? `${skill.description}\n` : ''}${skill.content.slice(0, MAX_SKILL_CHARS)}`)
-    .join('\n\n');
-  const system = [baseSystem, skillText ? `# User-provided agent skills\n${skillText}` : '']
-    .filter(Boolean)
-    .join('\n\n');
-  const toolContext = { ...context, signal: signal ?? context.signal };
-  const { definitions, mcpTools } = await resolveTools(toolContext, signal);
-
-  if (llm.provider === 'anthropic') {
-    return runAnthropicChat(base, llm, boundedMessages(messages), system, toolContext, maxRounds, signal, definitions, mcpTools);
+  const system = buildSystemPrompt(baseSystem, options.skills);
+  const contextBudget = llm.provider === 'local' ? LOCAL_CONTEXT_CHARS : MAX_TOTAL_CONTEXT_CHARS;
+  const bounded = boundedMessages(messages, contextBudget - system.length);
+  const toolContext = { ...context, signal };
+  let clients: HttpMCPClient[] = [];
+  try {
+    const resolved = await resolveTools(toolContext, signal);
+    clients = resolved.clients;
+    if (llm.provider === 'anthropic') {
+      return await runAnthropicChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
+    }
+    return await runOpenAIChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
+  } finally {
+    await Promise.allSettled(clients.map((client) => client.close()));
   }
-  return runOpenAIChat(base, llm, boundedMessages(messages), system, toolContext, maxRounds, signal, definitions, mcpTools);
 }
 
 async function runOpenAIChat(
@@ -374,11 +486,13 @@ async function runOpenAIChat(
   signal?: AbortSignal,
   toolDefinitions: AgentTool[] = TOOL_DEFINITIONS,
   mcpTools?: MCPToolRegistry,
+  contextBudget = MAX_TOTAL_CONTEXT_CHARS,
 ): Promise<string> {
   const history: Array<Record<string, unknown>> = [
     ...(system ? [{ role: 'system', content: system }] : []),
     ...messages.map((message) => ({ role: message.role, content: message.content })),
   ];
+  const toolOutputBudget = Math.min(MAX_TOOL_OUTPUT_CHARS, Math.max(1_000, Math.floor(contextBudget / 4)));
 
   for (let round = 0; round < maxRounds; round += 1) {
     throwIfAborted(signal);
@@ -390,7 +504,7 @@ async function runOpenAIChat(
       },
       body: JSON.stringify({
         model: llm.model,
-        messages: history,
+        messages: fitOpenAIHistory(history, contextBudget),
         tools: toolDefinitions,
         tool_choice: 'auto',
       }),
@@ -399,7 +513,7 @@ async function runOpenAIChat(
     });
 
     if (!response.ok) {
-      throw new Error(`LLM error ${response.status}: ${response.text}`);
+      throw new Error(`LLM error ${response.status}: ${response.text.slice(0, 500)}`);
     }
 
     const data = JSON.parse(response.text) as {
@@ -424,15 +538,18 @@ async function runOpenAIChat(
       tool_calls: toolCalls,
     });
 
-    for (const call of toolCalls) {
-      const name = call.function.name as ToolName;
+    for (let index = 0; index < toolCalls.length; index += 1) {
+      const call = toolCalls[index];
+      const name = typeof call.function?.name === 'string' ? call.function.name : 'unknown';
       let args: Record<string, unknown>;
       try {
-        args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+        args = asToolArgs(JSON.parse(call.function?.arguments || '{}') as unknown);
       } catch {
         args = {};
       }
-      const output = truncateToolOutput(await executeTool(name, args, context, mcpTools));
+      const output = index >= MAX_TOOL_CALLS_PER_ROUND
+        ? 'Tool call rejected: per-turn tool-call limit reached'
+        : truncateToolOutput(await executeTool(name, args, context, mcpTools), toolOutputBudget);
       history.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -454,6 +571,7 @@ async function runAnthropicChat(
   signal?: AbortSignal,
   toolDefinitions: AgentTool[] = TOOL_DEFINITIONS,
   mcpTools?: MCPToolRegistry,
+  contextBudget = MAX_TOTAL_CONTEXT_CHARS,
 ): Promise<string> {
   let conversation: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> =
     messages
@@ -468,6 +586,7 @@ async function runAnthropicChat(
     description: tool.function.description,
     input_schema: tool.function.parameters,
   }));
+  const toolOutputBudget = Math.min(MAX_TOOL_OUTPUT_CHARS, Math.max(1_000, Math.floor(contextBudget / 4)));
 
   for (let round = 0; round < maxRounds; round += 1) {
     throwIfAborted(signal);
@@ -483,14 +602,14 @@ async function runAnthropicChat(
         max_tokens: 2048,
         ...(system ? { system } : {}),
         tools,
-        messages: conversation,
+        messages: fitAnthropicConversation(conversation, contextBudget - (system?.length ?? 0)),
       }),
       timeoutMs: 120_000,
       signal,
     });
 
     if (!response.ok) {
-      throw new Error(`Anthropic error ${response.status}: ${response.text}`);
+      throw new Error(`Anthropic error ${response.status}: ${response.text.slice(0, 500)}`);
     }
 
     const data = JSON.parse(response.text) as {
@@ -518,22 +637,27 @@ async function runAnthropicChat(
       { role: 'assistant', content: blocks },
     ];
 
-    const results = toolUses.map((use) => ({
-      id: use.id,
-      output: executeTool(use.name, use.input ?? {}, context, mcpTools),
-    }));
+    const results: Array<{ id: string; output: string }> = [];
+    for (let index = 0; index < toolUses.length; index += 1) {
+      const use = toolUses[index];
+      const output = index >= MAX_TOOL_CALLS_PER_ROUND
+        ? 'Tool call rejected: per-turn tool-call limit reached'
+        : truncateToolOutput(
+          await executeTool(use.name, asToolArgs(use.input), context, mcpTools),
+          toolOutputBudget,
+        );
+      results.push({ id: use.id, output });
+    }
 
     conversation = [
       ...conversation,
       {
         role: 'user',
-        content: await Promise.all(
-          results.map(async (item) => ({
-            type: 'tool_result',
-            tool_use_id: item.id,
-            content: truncateToolOutput(await item.output),
-          })),
-        ),
+        content: results.map((item) => ({
+          type: 'tool_result',
+          tool_use_id: item.id,
+          content: item.output,
+        })),
       },
     ];
   }
