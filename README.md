@@ -44,7 +44,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
 | Native shell | Capacitor 9 |
 | Android plugins | Java: `capacitor-privileges`, `capacitor-xposed` |
 | Xposed | Legacy API 82 and libxposed API 102 |
-| AI transport | Native `CapacitorHttp` on Android, Fetch on web |
+| AI and HTTP transport | Native `DaHookerHttp` plugin on Android, Fetch on web |
 | Secrets | Android Keystore via `capacitor-secure-storage-plugin` |
 | Tests | Vitest, Testing Library, TypeScript, ESLint |
 
@@ -147,18 +147,19 @@ npm run android:apk
 
 ## Verification status
 
-The current branch passes the automated gate: TypeScript, ESLint, Vitest (6 files, 17 tests), and the production web build. Android debug packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing. The default legacy Xposed release variant also builds with R8; release APKs are unsigned because this repository does not contain a release keystore, while the debug APK is signed with the local Android debug key.
+The checkout has passed `npm test`, which runs:
 
-Runtime smoke coverage was repeated on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project, and Settings rendered without an app crash; the Project AI tab was opened and left without a stale approval dialog. Screenshots, DOM evidence, logcat, and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
+- TypeScript type-checking.
+- ESLint.
+- Vitest: 7 test files and 19 tests.
+- The production Vite build.
 
-Production dependency audit and Gitleaks are clean. A broad `semgrep --config auto` scan is not clean: it reports existing patterns such as console format strings, the exported launcher activity, `ProcessBuilder` call sites, and path helpers; those findings are not treated as a passing release gate.
-
-PR #4 is merged. This follow-up addresses the remaining Cubic review findings, including cancellation state, history/tool-context bounds, MCP cleanup, native request/process handling, local-model failure cleanup, and URL redaction. PR #2 remains open until the owner confirms that the merged work supersedes it.
+The repository also contains Android and Xposed build configuration, but no APK has been freshly rebuilt and installed as part of this README update. Device-specific behavior remains to be measured on the target Android hardware or emulator.
 
 ## Limitations
 
-- Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. The AVD smoke does not substitute for those device-specific checks.
-- The libxposed API 102 release variant was not rebuilt in this follow-up and remains **NO MEDIDO**; the default legacy variant was built with R8.
+- Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. Automated web tests do not substitute for those device-specific checks.
+- Both Xposed entry-point variants require a fresh Android build and runtime validation; the README update does not claim a newly produced APK.
 - MCP SSE/stdio transports are configuration-only in this build.
 - The Xposed module is a self-process hook lab. It intentionally returns early for every package except `com.jsxposedx.web`; third-party app injection is not implemented.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
