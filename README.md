@@ -153,7 +153,7 @@ Runtime smoke coverage was repeated on the rooted `dahooker_test` AVD (Android 1
 
 Production dependency audit and Gitleaks are clean. A broad `semgrep --config auto` scan is not clean: it reports existing patterns such as console format strings, the exported launcher activity, `ProcessBuilder` call sites, and path helpers; those findings are not treated as a passing release gate.
 
-PR #4 is merged. This follow-up addresses the remaining Cubic review findings, including cancellation state, history/tool-context bounds, MCP cleanup, native request/process handling, local-model failure cleanup, and URL redaction. PR #2 remains open until the owner confirms that the merged work supersedes it.
+PR #4 and PR #5 are merged. This follow-up addresses Cubic's latest re-review findings: quoted and pipe-delimited URL credentials, approval-session invalidation across Project tabs, and executable local-model failure-path tests. PR #2 remains open until the owner confirms that the merged work supersedes it.
 
 ## Limitations
 
