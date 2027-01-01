@@ -8,7 +8,8 @@ node_modules
 .hermes/
 plugins/**/android/build/
 plugins/**/android/src/main/assets/xposed_init.off
-plugins/**/android/src/main/resources/META-INF/xposed/*.off
+plugins/**/android/src/main/resources/META-INF/xposed/
+android/.kotlin/
 
 # Secrets
 .env

@@ -16,6 +16,13 @@
 -keep class com.jsxposedx.privileges.** { *; }
 -keep class com.jsxposedx.xposed.** { *; }
 
+# libxposed API 102: keep the module entry class and rewrite its resource list
+# when R8 obfuscates the class name. Required for the api102 release variant.
+-keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+    public <init>();
+}
+-adaptresourcefilecontents META-INF/xposed/java_init.list
+
 # Xposed APIs are provided by the active framework at runtime.
 -dontwarn de.robv.android.xposed.**
 -dontwarn io.github.libxposed.api.**

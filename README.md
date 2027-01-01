@@ -44,7 +44,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
 | Native shell | Capacitor 9 |
 | Android plugins | Java: `capacitor-privileges`, `capacitor-xposed` |
 | Xposed | Legacy API 82 and libxposed API 102 |
-| AI transport | Native `CapacitorHttp` on Android, Fetch on web |
+| AI transport | Custom `DaHookerHttp` plugin (`HttpURLConnection`) on Android, Fetch on web |
 | Secrets | Android Keystore via `capacitor-secure-storage-plugin` |
 | Tests | Vitest, Testing Library, TypeScript, ESLint |
 
@@ -66,7 +66,7 @@ Important paths:
 - Android 8.0+ (min SDK 26).
 - Node.js 24+ and npm for development.
 - JDK 21 for Android builds.
-- Android SDK 37 and build-tools 37.
+- Android SDK with `compileSdk` 37 and a build-tools release (AGP picks its default when `buildToolsVersion` is not pinned).
 - Termux from F-Droid for Termux tools and local GGUF inference.
 - A rooted device or Shizuku for privileged features.
 - LSPosed/Vector for Xposed module features.
@@ -116,14 +116,14 @@ Switch back with `npm run xposed:legacy`. Only one entry point is packaged at a 
 
 ## Local model setup
 
-1. Install Termux and Termux:Tasker from F-Droid.
+1. Install Termux from F-Droid. DaHooker drives Termux through its built-in `RUN_COMMAND` service, so the Termux:Tasker add-on is only needed for Tasker automation, not for this app.
 2. Enable `allow-external-apps=true` in `~/.termux/termux.properties`.
 3. Grant DaHooker the **Run commands in Termux environment** permission.
 4. Open **Settings → LLM → Local GGUF model**.
 5. Install `llama.cpp`, download a GGUF, and start the local server.
 6. Save the local LLM configuration when the health check passes.
 
-The default model is Qwen2.5 1.5B Instruct Q4_K_M (about 986 MB). The server binds only to loopback and uses a 4096-token context. Large models may exceed device RAM or be killed by Android background policies.
+The default model is Qwen2.5 1.5B Instruct Q4_K_M (about 986 MB). Downloads stay on HTTPS for every redirect hop, are capped in size, and are refused unless the publisher's SHA-256 is supplied. The server binds only to loopback and uses a 4096-token context. That context and a 1.5B model are fine for offline checks, but not for real agentic reversing (ARM64 disassembly, long Smali/Java output, reliable multi-step MCP tool calls); serious work needs a remote API — with the privacy cost of sending binary artifacts — or a much larger on-device model. Large models may exceed device RAM or be killed by Android background policies.
 
 ## MCP setup
 
@@ -147,18 +147,22 @@ npm run android:apk
 
 ## Verification status
 
-The current branch passes the automated gate: TypeScript, ESLint, Vitest (6 files, 17 tests), and the production web build. Android debug packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing. The default legacy Xposed release variant also builds with R8; release APKs are unsigned because this repository does not contain a release keystore, while the debug APK is signed with the local Android debug key.
+`npm test` (TypeScript, ESLint, Vitest, production web build) passes: 8 test files, 24 tests at the time of this change. Android `assembleDebug` builds; the debug APK is signed with the local Android debug key and can be verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection and SHA-256 hashing. The default legacy Xposed release variant also builds with R8. Release APKs stay unsigned because this repository ships no release keystore.
 
-Runtime smoke coverage was repeated on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project, and Settings rendered without an app crash; the Project AI tab was opened and left without a stale approval dialog. Screenshots, DOM evidence, logcat, and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
+Runtime smoke coverage was repeated on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project and Settings rendered without an app crash; the Project AI tab was opened and left without a stale approval dialog. Screenshots, DOM evidence, logcat and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
 
-Production dependency audit and Gitleaks are clean. A broad `semgrep --config auto` scan is not clean: it reports existing patterns such as console format strings, the exported launcher activity, `ProcessBuilder` call sites, and path helpers; those findings are not treated as a passing release gate.
+Production dependency audit and Gitleaks are clean. A broad `semgrep --config auto` scan is not clean, and a manual triage found the reported items are false positives: the five `command-injection-process-builder` hits in `PrivilegesPlugin.java` all build argv arrays or apply `shellQuote` (the only interpolated value in the process-tree killer is an `int` pid), `termuxPidFile()` only runs after the `operationId` regex check, `readFile`/`writeFile` use fixed filenames, the launcher activity has to be `exported`, and the `console.*` hits are template logging. Semgrep is therefore not a release gate.
 
-PR #4 and PR #5 are merged. This follow-up addresses Cubic's latest re-review findings: quoted and pipe-delimited URL credentials, approval-session invalidation across Project tabs, and executable local-model failure-path tests. PR #2 remains open until the owner confirms that the merged work supersedes it.
+Review history and the current pull-request state live on GitHub; this file does not track individual PRs.
 
 ## Limitations
 
 - Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. The AVD smoke does not substitute for those device-specific checks.
-- The libxposed API 102 release variant was not rebuilt in this follow-up and remains **NO MEDIDO**; the default legacy variant was built with R8.
+- Runtime validation on API 36/37 (the `compileSdk`/`targetSdk` level) is **NO MEDIDO**; smoke coverage is API 35. Android 16/17 add stricter memory limits, large-screen orientation changes and `ACCESS_LOCAL_NETWORK`, none of which were exercised.
+- The libxposed API 102 release variant is **NO MEDIDO** end to end. The R8 rules (`-adaptresourcefilecontents META-INF/xposed/java_init.list`, `-keep` on `XposedModule` subclasses) and the `resources.srcDirs` entry that packages `java_init.list` are committed, but the api102 release APK was not built or loaded here.
+- The Xposed hooks cover the `int`-flag `PackageManager` overloads. On API 33+ the framework also exposes `PackageInfoFlags` overloads (`getPackageInfo(String, PackageInfoFlags)`, `getInstalledPackages(PackageInfoFlags)`) and `getInstalledApplications`; those are not hooked, so package/application hiding is only as strong as the legacy overloads allow.
+- The Termux result broadcast is registered as exported (Termux delivers it through DaHooker's own `PendingIntent`, so a caller-UID check is not applicable) and is authenticated by a 128-bit random token compared in constant time. That token is the only defense against a forged result broadcast; it is **NO MEDIDO** against an in-device attacker who can guess or observe it.
+- MCP servers are third-party: names, descriptions, schemas and results are marked as untrusted and schema-validated, but a hostile server can still try to steer the model. The `.mcp.json`/`opencode.json` servers are pinned to exact versions, not `@latest`.
 - MCP SSE/stdio transports are configuration-only in this build.
 - The Xposed module is a self-process hook lab. It intentionally returns early for every package except `com.jsxposedx.web`; third-party app injection is not implemented.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.

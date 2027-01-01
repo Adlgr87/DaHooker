@@ -16,6 +16,9 @@ android {
     sourceSets {
         main {
             assets.srcDirs = ['src/main/assets']
+            // libxposed API 102 registers the entry class through this file;
+            // without it the resource is never packaged into the APK.
+            resources.srcDirs = ['src/main/resources']
         }
     }
 }

@@ -45,7 +45,8 @@ describe('runAgentChat', () => {
       }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(runAgentChat(llm, [{ role: 'user', content: 'check tools' }], context))
+    const approving: AgentToolContext = { ...context, requestApproval: async () => true };
+    await expect(runAgentChat(llm, [{ role: 'user', content: 'check tools' }], approving))
       .resolves.toBe('The toolchain is ready.');
 
     const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
@@ -90,6 +91,43 @@ describe('runAgentChat', () => {
       messages: Array<{ role: string; content: string }>;
     };
     expect(secondBody.messages.at(-1)?.content).toContain('requires approval');
+  });
+
+  it('requires approval for read-only privileged tools (analyze_so, check_toolchain)', async () => {
+    for (const toolName of ['analyze_so', 'check_toolchain'] as const) {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'call-1',
+                type: 'function',
+                function: { name: toolName, arguments: toolName === 'analyze_so' ? '{"path":"/data/x.so"}' : '{}' },
+              }],
+            },
+          }],
+        }))
+        .mockResolvedValueOnce(jsonResponse({
+          choices: [{ message: { content: 'Blocked.' } }],
+        }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const analyzeSo = vi.fn(async () => 'should not run');
+      const checkToolchain = vi.fn(async () => 'should not run');
+      await expect(runAgentChat(
+        { ...llm, provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
+        [{ role: 'user', content: toolName }],
+        { ...context, analyzeSo, checkToolchain },
+      )).resolves.toBe('Blocked.');
+
+      expect(analyzeSo).not.toHaveBeenCalled();
+      expect(checkToolchain).not.toHaveBeenCalled();
+      const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      expect(secondBody.messages.at(-1)?.content).toContain('requires approval');
+    }
   });
 });
 

@@ -209,7 +209,7 @@ function LlmSettings() {
       const command = action === 'install'
         ? buildLocalInstallCommand()
         : action === 'download'
-          ? buildLocalDownloadCommand(modelUrl, modelChecksum.trim() || undefined)
+          ? buildLocalDownloadCommand(modelUrl, modelChecksum.trim())
           : action === 'start'
             ? buildLocalStartCommand(modelUrl)
             : buildLocalStopCommand();
@@ -379,7 +379,7 @@ function LlmSettings() {
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="local-model-checksum">Expected SHA-256 (optional)</Label>
+            <Label htmlFor="local-model-checksum">Expected SHA-256 (required)</Label>
             <Input
               id="local-model-checksum"
               value={modelChecksum}
@@ -388,7 +388,8 @@ function LlmSettings() {
               className="font-mono text-xs"
             />
             <p className="text-xs text-muted-foreground">
-              When supplied, the downloaded file is verified before it replaces the final GGUF.
+              Required. The download is verified before it replaces the final GGUF, and it only
+              follows HTTPS redirects.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

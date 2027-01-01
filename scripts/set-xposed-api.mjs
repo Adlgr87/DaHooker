@@ -74,8 +74,6 @@ function enableModern() {
   }
 }
 
-const PROGUARD_END = '-adaptresourcefilecontents META-INF/xposed/java_init.list';
-
 function setProguard(enabled) {
   let current = '';
   if (existsSync(proguard)) {
@@ -86,24 +84,10 @@ function setProguard(enabled) {
     writeFileSync(proguard, `${current}${current.endsWith('\n') || current === '' ? '' : '\n'}${PROGUARD_RULES}`);
     console.log('Added libxposed ProGuard rules');
   } else if (!enabled && has) {
-    const lines = current.split('\n');
-    const next = [];
-    let skipping = false;
-    for (const line of lines) {
-      if (line.startsWith(PROGUARD_MARKER)) {
-        skipping = true;
-        continue;
-      }
-      if (skipping) {
-        if (line.startsWith(PROGUARD_END)) {
-          skipping = false;
-        }
-        continue;
-      }
-      next.push(line);
-    }
-    writeFileSync(proguard, next.join('\n'));
-    console.log('Removed libxposed ProGuard rules');
+    // The rules are committed because they are harmless for the legacy variant
+    // (no XposedModule subclass is packaged) and required for api102. Removing
+    // them here would leave a clean checkout without them.
+    console.log('Keeping committed libxposed ProGuard rules (valid for both variants).');
   }
 }
 
