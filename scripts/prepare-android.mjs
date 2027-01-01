@@ -12,11 +12,11 @@
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'fs';
 import { extname, join, resolve } from 'path';
@@ -32,8 +32,8 @@ if (!existsSync(distDir)) {
   process.exit(1);
 }
 
-const appId = 'com.jsxposedx.web';
-const appName = 'DaHooker';
+const appId = readCapacitorConfigValue('appId');
+const appName = readCapacitorConfigValue('appName');
 
 const pluginProjects = [
   ['capacitor-app', 'node_modules/@capacitor/app/android', '@capacitor/app'],
@@ -46,14 +46,24 @@ const pluginProjects = [
   ['capacitor-xposed', 'plugins/capacitor-xposed/android', 'capacitor-xposed'],
 ];
 
-function walkSourceFiles(directory) {
-  if (!existsSync(directory)) return [];
+function readCapacitorConfigValue(key) {
+  const source = readFileSync(resolve(root, 'capacitor.config.ts'), 'utf8');
+  const match = source.match(new RegExp(`^\\s*${key}:\\s*'([^']+)'`, 'm'));
+  if (!match) throw new Error(`Could not read ${key} from capacitor.config.ts`);
+  return match[1];
+}
+
+function walkSourceFiles(directory, depth = 0) {
+  if (!existsSync(directory) || depth > 8) return [];
   const files = [];
   for (const entry of readdirSync(directory)) {
     const path = join(directory, entry);
-    const stat = statSync(path);
+    // lstat, not stat: following symlinks turns a link loop into a hang or a
+    // stack overflow, and lets a link point the scan outside the repo.
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) {
-      files.push(...walkSourceFiles(path));
+      files.push(...walkSourceFiles(path, depth + 1));
     } else if (['.java', '.kt'].includes(extname(path))) {
       files.push(path);
     }

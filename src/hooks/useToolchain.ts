@@ -17,7 +17,7 @@ function formatPrivilegedResult(result: PrivilegesExecResult | null): string {
 }
 
 function formatTermuxResult(result: TermuxResult | null): string {
-  if (!result) return 'Could not reach Termux. Install Termux + Termux:Tasker from F-Droid.';
+  if (!result) return 'Could not reach Termux. Install Termux from F-Droid.';
   if (result.queued) return 'Command queued in Termux.';
   const output = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
   return [

@@ -27,8 +27,10 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -42,8 +44,9 @@ import java.security.SecureRandom;
  *   Xposed / EdXposed / Magisk / KernelSU / APatch / Shizuku / Termux / Frida.
  * - getState()/getConfig()/setConfig(): reads and writes the files the
  *   {@link MainHook} entry point consumes, so the UI can toggle real hooks.
- * - runInTermux(): executes a command inside Termux through its
- *   RunCommandService (requires Termux:Tasker).
+ * - runInTermux(): executes a command inside Termux through the Termux app's
+ *   own RunCommandService ({@code com.termux.RUN_COMMAND}). Termux:Tasker is
+ *   not required; it only adds Tasker automation.
  */
 @CapacitorPlugin(name = "XposedStatus")
 public class XposedStatusPlugin extends Plugin {
@@ -81,7 +84,7 @@ public class XposedStatusPlugin extends Plugin {
     private String pendingTermuxOperationId;
     private boolean pendingTermuxWait;
     private int pendingTermuxTimeout;
-    private final Map<String, TermuxExecution> termuxExecutions = new HashMap<>();
+    private final Map<Integer, TermuxExecution> termuxExecutions = new HashMap<>();
     private BroadcastReceiver termuxReceiver;
     private int termuxExecutionId = 2000;
     private final SecureRandom termuxRandom = new SecureRandom();
@@ -100,11 +103,18 @@ public class XposedStatusPlugin extends Plugin {
         termuxReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                String id = intent.getStringExtra(TERMUX_EXTRA_ID);
-                TermuxExecution execution = id == null ? null : termuxExecutions.get(id);
+                int id = intent.getIntExtra(TERMUX_EXTRA_ID, -1);
+                TermuxExecution execution = termuxExecutions.get(id);
                 if (execution == null) return;
                 String token = intent.getStringExtra(TERMUX_EXTRA_TOKEN);
-                if (token == null || !token.equals(execution.token)) return;
+                // Constant-time compare: this token is the only thing standing
+                // between a forged broadcast and a fake Termux result.
+                if (token == null
+                    || !MessageDigest.isEqual(
+                        token.getBytes(StandardCharsets.UTF_8),
+                        execution.token.getBytes(StandardCharsets.UTF_8))) {
+                    return;
+                }
                 termuxExecutions.remove(id);
                 execution.handler.removeCallbacks(execution.timeout);
                 Bundle result = intent.getBundleExtra("result");
@@ -287,10 +297,6 @@ public class XposedStatusPlugin extends Plugin {
             return;
         }
         boolean waitForResult = call.getBoolean("waitForResult", true);
-        String executionId = call.getString("executionId", "");
-        if (executionId == null || executionId.isEmpty()) {
-            executionId = "termux-" + (termuxExecutionId++);
-        }
         int timeoutMs = Math.max(1_000, Math.min(600_000, call.getInt("timeoutMs", 120_000)));
         String operationId = call.getString("operationId");
         if (operationId == null || operationId.isEmpty()) {
@@ -333,27 +339,6 @@ public class XposedStatusPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("runInTermux failed: " + e.getMessage(), e);
         }
-    }
-
-    @PluginMethod
-    public void cancelTermux(PluginCall call) {
-        String executionId = call.getString("executionId", "");
-        if (executionId == null || executionId.isEmpty()) {
-            call.reject("executionId is required");
-            return;
-        }
-        TermuxExecution execution = termuxExecutions.remove(executionId);
-        if (execution != null) {
-            execution.handler.removeCallbacks(execution.timeout);
-            execution.call.reject("Termux command cancelled");
-        }
-        if (executionId.equals(pendingTermuxExecutionId) && pendingTermuxCall != null) {
-            pendingTermuxCall.reject("Termux command cancelled");
-            pendingTermuxCall = null;
-            pendingTermuxCommand = null;
-            pendingTermuxExecutionId = null;
-        }
-        call.resolve();
     }
 
     @Override
@@ -411,17 +396,18 @@ public class XposedStatusPlugin extends Plugin {
 
             if (waitForResult) {
                 ensureTermuxReceiver();
-                int requestCode = termuxExecutionId++;
-                String token = Long.toHexString(termuxRandom.nextLong());
+                int id = termuxExecutionId++;
+                String token = Long.toHexString(termuxRandom.nextLong())
+                    + Long.toHexString(termuxRandom.nextLong());
                 Intent resultIntent = new Intent(TERMUX_RESULT_ACTION)
                     .setPackage(getContext().getPackageName())
-                    .putExtra(TERMUX_EXTRA_ID, executionId)
+                    .putExtra(TERMUX_EXTRA_ID, id)
                     .putExtra(TERMUX_EXTRA_TOKEN, token);
                 int mutableFlag = Build.VERSION.SDK_INT >= 31
                     ? PendingIntent.FLAG_MUTABLE : 0;
                 PendingIntent pendingIntent = PendingIntent.getBroadcast(
                     getContext(),
-                    requestCode,
+                    id,
                     resultIntent,
                     PendingIntent.FLAG_ONE_SHOT | mutableFlag
                 );
@@ -433,8 +419,8 @@ public class XposedStatusPlugin extends Plugin {
                 execution.operationId = operationId;
                 execution.pidFile = pidFile;
                 execution.handler = new Handler(Looper.getMainLooper());
-                termuxExecutions.put(executionId, execution);
-                startedId = executionId;
+                termuxExecutions.put(id, execution);
+                startedId = id;
                 startedExecution = execution;
                 execution.timeout = () -> {
                     if (termuxExecutions.remove(id) != null) {

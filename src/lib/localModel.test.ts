@@ -10,6 +10,7 @@ import {
   buildLocalStopCommand,
   DEFAULT_LOCAL_MODEL_URL,
   LOCAL_MODEL_DIR,
+  LOCAL_MODEL_MAX_BYTES,
   LOCAL_MODEL_PID_FILE,
   modelFileName,
   shellQuote,
@@ -29,19 +30,25 @@ describe('local model commands', () => {
 
   it('builds resumable downloads and a loopback-only server command', async () => {
     const url = 'https://huggingface.co/org/model/resolve/main/model-Q4_K_M.gguf';
-    const download = buildLocalDownloadCommand(url);
-    expect(download).toContain('curl -fL --retry 3 --retry-delay 2 -C - -o "$part" ' + shellQuote(url));
+    const checksum = 'a'.repeat(64);
+    const download = buildLocalDownloadCommand(url, checksum);
+    expect(download).toContain(
+      `curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 7200 --max-filesize ${LOCAL_MODEL_MAX_BYTES} -fL --retry 3 --retry-delay 2 -C - -o "$part" ` +
+        shellQuote(url),
+    );
     expect(download).toContain('sha256sum');
     expect(download).toContain(`${LOCAL_MODEL_DIR}/model-Q4_K_M.gguf`);
+    expect(download).toContain('stat -c %s "$part"');
     expect(modelFileName(url)).toBe('model-Q4_K_M.gguf');
 
-    const checksum = 'a'.repeat(64);
-    const verifiedDownload = buildLocalDownloadCommand(url, checksum);
+    const verifiedDownload = download;
     expect(verifiedDownload).toContain(`printf '%s  %s\\n' ${shellQuote(checksum)} "$part" | sha256sum -c -`);
+    expect(() => buildLocalDownloadCommand(url)).toThrow(/SHA-256/);
     expect(() => buildLocalDownloadCommand(url, 'bad-checksum')).toThrow(/SHA-256/);
 
     const start = buildLocalStartCommand(url);
     expect(start).not.toContain('&;');
+    expect(start).toContain('Model file not found');
     expect(start).toContain('llama-server');
     expect(start).toContain('--host 127.0.0.1 --port 8080');
     expect(start).toContain('--alias local');

@@ -101,17 +101,31 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
 
 const daHookerHttpWeb: DaHookerHttpPlugin = {
   async request(options) {
-    const response = await fetch(options.url, {
-      method: options.method,
-      headers: options.headers,
-      body: options.body,
-    });
-    const headers: Record<string, string> = {};
-    response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
-    return { status: response.status, data: await response.text(), headers };
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(
+      () => controller.abort(),
+      options.readTimeout ?? 60_000,
+    );
+    try {
+      const response = await fetch(options.url, {
+        method: options.method,
+        headers: options.headers,
+        body: options.body,
+        signal: controller.signal,
+      });
+      const headers: Record<string, string> = {};
+      response.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
+      return {
+        status: response.status,
+        data: await readBoundedText(response, options.maxResponseBytes ?? MAX_RESPONSE_BYTES),
+        headers,
+      };
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
   },
   async cancel() {
-    // The web implementation is not used; browser fetches use AbortSignal.
+    // Web fetches are aborted through the AbortSignal created per request.
   },
 };
 

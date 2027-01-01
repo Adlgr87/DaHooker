@@ -90,7 +90,7 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Linux environment used for reverse-engineering CLIs.',
     target: 'device',
     check: 'pm list packages | grep -q com.termux && echo installed',
-    install: 'echo "Install Termux and Termux:Tasker from F-Droid"',
+    install: 'echo "Install Termux from F-Droid"',
   },
   {
     id: 'apktool',
