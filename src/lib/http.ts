@@ -125,7 +125,8 @@ export async function httpText(
   const method = options.method ?? 'GET';
   const timeoutMs = Math.max(1_000, Math.min(600_000, options.timeoutMs ?? 60_000));
   const maxResponseBytes = Math.max(1_024, Math.min(MAX_RESPONSE_BYTES, options.maxResponseBytes ?? MAX_RESPONSE_BYTES));
-  parseHttpUrl(url, 'HTTP URL');
+  const parsedUrl = parseHttpUrl(url, 'HTTP URL');
+  const requestUrl = parsedUrl.toString();
   if (options.signal?.aborted) throw abortedError();
 
   if (Capacitor.isNativePlatform()) {
@@ -137,7 +138,7 @@ export async function httpText(
     try {
       const response = await DaHookerHttp.request({
         requestId,
-        url,
+        url: requestUrl,
         method,
         headers: options.headers,
         body: options.body,
@@ -145,6 +146,7 @@ export async function httpText(
         readTimeout: timeoutMs,
         maxResponseBytes,
       });
+      if (options.signal?.aborted) throw abortedError();
       const text = typeof response.data === 'string'
         ? response.data
         : response.data == null
@@ -166,7 +168,7 @@ export async function httpText(
 
   const timeout = createTimeoutSignal(timeoutMs, options.signal);
   try {
-    const response = await fetch(url, {
+    const response = await fetch(requestUrl, {
       method,
       headers: options.headers,
       body: options.body,

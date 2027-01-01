@@ -26,6 +26,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
   - API keys stored in Keystore-backed secure storage on Android.
   - Saved agent skills, bounded context/tool output, cancellation, and approval dialogs for privileged or state-changing tools.
   - Local GGUF download from Hugging Face and `llama-server` startup on `127.0.0.1:8080`.
+  - Optional publisher-provided SHA-256 verification before a downloaded GGUF replaces the final model file.
 - **MCP**
   - Streamable HTTP MCP client with initialization, session headers, tool discovery, tool calls, and approval.
   - SSE/stdio definitions can be stored/exported but are not executed by this build.
@@ -146,12 +147,19 @@ npm run android:apk
 
 ## Verification status
 
-The project has automated tests for MCP HTTP behavior, Anthropic tool blocks, manifest redaction, and local-model command safety. Android packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing.
+The current branch passes the automated gate: TypeScript, ESLint, Vitest (6 files, 17 tests: the original 15/15 plus two regression tests), and the production web build. Android packaging is verified with `apksigner`, `zipalign`, `aapt2`, plugin asset inspection, and SHA-256 hashing. Production dependency audit, Gitleaks, and the Semgrep security audit are clean.
 
-Runtime behavior for root, Shizuku, Xposed, Termux, Frida, and local inference must still be validated on a physical Android device. No device was attached during the latest automated verification.
+Both Android release variants build successfully with R8. Release APKs are unsigned because this repository does not contain a release keystore; the debug APK is signed with the local Android debug key.
+
+Runtime smoke coverage completed on the rooted `dahooker_test` AVD (Android 15 / API 35) with Mobile MCP and Chrome DevTools Protocol navigation. Home, Project, and Settings rendered without an app crash; screenshots, DOM evidence, logcat, and `exit-info` were captured. Revyl cloud smoke was completed separately in Orca item 9.
+
+A known non-fatal Capacitor SystemBars message was observed in an earlier WebView 124 smoke: `Error injecting safe area CSS: TypeError: Cannot read properties of null (reading 'style')`. It occurs while insets are injected before `document.documentElement` exists and did not prevent any route from loading.
+
+PR #3 is merged and restored the Android build/audit baseline. This follow-up contains the subsequent Cubic re-review fixes and the verified runtime/build status above. PR #2 remains open until the owner confirms that the merged work supersedes it.
 
 ## Limitations
 
+- Physical-device, Shizuku, LSPosed/Vector, Termux, Frida server, and real local-inference execution remain **NO MEDIDO**. The AVD smoke does not substitute for those device-specific checks.
 - MCP SSE/stdio transports are configuration-only in this build.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
 - The community repository tab is a placeholder for external registries.

@@ -56,7 +56,7 @@ const quickFunctions: QuickFunction[] = [
   { key: 'algorithmicTracking', description: 'Neutralize algorithmic tracking and telemetry calls in this process.' },
 ];
 
-function QuickFunctions() {
+function QuickFunctions({ active }: { active: boolean }) {
   const xposed = useXposed();
   const booleanFunctions = quickFunctions.filter(
     (fn) => fn.key !== 'modifiedVersion' && fn.key !== 'hideApps',
@@ -65,10 +65,11 @@ function QuickFunctions() {
   const [hiddenApps, setHiddenApps] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!active) return;
     const timer = window.setTimeout(() => void xposed.refresh(), 0);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [active]);
 
   const versionValue = version ?? xposed.config.modifiedVersion ?? '';
   const hiddenAppsValue = hiddenApps ?? (xposed.config.hideApps ?? []).join('\n');
@@ -177,7 +178,7 @@ function QuickFunctions() {
   );
 }
 
-function AiReverse() {
+function AiReverse({ active }: { active: boolean }) {
   const { state } = useAgentState();
   const llm = state.llm;
   const privileges = usePrivileges();
@@ -197,6 +198,13 @@ function AiReverse() {
     approvalResolver.current = null;
     abortController.current?.abort();
   }, []);
+
+  useEffect(() => {
+    if (active) return;
+    approvalResolver.current?.(false);
+    approvalResolver.current = null;
+    abortController.current?.abort();
+  }, [active]);
 
   const requestApproval = (request: { name: string; args: Record<string, unknown> }) =>
     new Promise<boolean>((resolve) => {
@@ -750,10 +758,10 @@ export function Project() {
           ))}
         </TabsList>
         <TabsContent value="quick" forceMount className="mt-4 data-[state=inactive]:hidden">
-          <QuickFunctions />
+          <QuickFunctions active={tab === 'quick'} />
         </TabsContent>
         <TabsContent value="ai" forceMount className="mt-4 data-[state=inactive]:hidden">
-          <AiReverse />
+          <AiReverse active={tab === 'ai'} />
         </TabsContent>
         <TabsContent value="xposed" forceMount className="mt-4 data-[state=inactive]:hidden">
           <XposedProject />

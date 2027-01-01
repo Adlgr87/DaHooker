@@ -25,6 +25,8 @@ import java.util.concurrent.Executors;
 public class DaHookerHttpPlugin extends Plugin {
 
     private static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+    private final Object requestLock = new Object();
+    private final Set<String> knownRequests = ConcurrentHashMap.newKeySet();
     private final Set<String> cancelledRequests = ConcurrentHashMap.newKeySet();
     private final Map<String, HttpURLConnection> activeRequests = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -40,19 +42,22 @@ public class DaHookerHttpPlugin extends Plugin {
             return;
         }
 
+        knownRequests.add(requestId);
         executor.submit(() -> {
-            if (cancelledRequests.remove(requestId)) {
-                call.reject("Request cancelled", new IOException("Request cancelled"));
-                return;
-            }
             HttpURLConnection connection = null;
             try {
                 URL url = new URL(urlString);
                 if (!"https".equalsIgnoreCase(url.getProtocol()) && !"http".equalsIgnoreCase(url.getProtocol())) {
                     throw new IOException("Only HTTP and HTTPS URLs are supported");
                 }
-                connection = (HttpURLConnection) url.openConnection();
-                activeRequests.put(requestId, connection);
+                synchronized (requestLock) {
+                    if (cancelledRequests.remove(requestId)) {
+                        call.reject("Request cancelled", new IOException("Request cancelled"));
+                        return;
+                    }
+                    connection = (HttpURLConnection) url.openConnection();
+                    activeRequests.put(requestId, connection);
+                }
                 connection.setRequestMethod(method.toUpperCase(java.util.Locale.ROOT));
                 connection.setConnectTimeout(boundedTimeout(call.getInt("connectTimeout", 30_000)));
                 connection.setReadTimeout(boundedTimeout(call.getInt("readTimeout", 60_000)));
@@ -95,8 +100,11 @@ public class DaHookerHttpPlugin extends Plugin {
                 String message = cancelledRequests.contains(requestId) ? "Request cancelled" : error.getMessage();
                 call.reject(message == null ? "HTTP request failed" : message, error);
             } finally {
-                activeRequests.remove(requestId);
-                cancelledRequests.remove(requestId);
+                synchronized (requestLock) {
+                    activeRequests.remove(requestId);
+                    cancelledRequests.remove(requestId);
+                    knownRequests.remove(requestId);
+                }
                 if (connection != null) connection.disconnect();
             }
         });
@@ -109,19 +117,28 @@ public class DaHookerHttpPlugin extends Plugin {
             call.reject("requestId is required");
             return;
         }
-        cancelledRequests.add(requestId);
-        HttpURLConnection connection = activeRequests.remove(requestId);
-        if (connection != null) connection.disconnect();
+        synchronized (requestLock) {
+            if (!knownRequests.contains(requestId)) {
+                call.resolve();
+                return;
+            }
+            cancelledRequests.add(requestId);
+            HttpURLConnection connection = activeRequests.remove(requestId);
+            if (connection != null) connection.disconnect();
+        }
         call.resolve();
     }
 
     @Override
     protected void handleOnDestroy() {
-        for (HttpURLConnection connection : activeRequests.values()) {
-            connection.disconnect();
+        synchronized (requestLock) {
+            for (HttpURLConnection connection : activeRequests.values()) {
+                connection.disconnect();
+            }
+            activeRequests.clear();
+            cancelledRequests.clear();
+            knownRequests.clear();
         }
-        activeRequests.clear();
-        cancelledRequests.clear();
         executor.shutdownNow();
         super.handleOnDestroy();
     }
