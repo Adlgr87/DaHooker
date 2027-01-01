@@ -1,5 +1,4 @@
 import { useSeoMeta } from '@unhead/react';
-import { Capacitor } from '@capacitor/core';
 import { Link } from 'react-router-dom';
 import { AppHeader } from '@/components/AppHeader';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -148,8 +147,6 @@ const Index = () => {
   return (
     <div className="min-h-screen bg-background">
       <AppHeader />
-      <main id="main-content">
-
       <main id="main-content" tabIndex={-1}>
       {/* Hero */}
       <section className="relative overflow-hidden border-b">

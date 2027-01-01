@@ -24,7 +24,6 @@ import {
   downloadJson,
   parseMcpJson,
   parseSkillJson,
-  redactManifestText,
   SKILL_FORMATS,
   type AgentSkill,
   type LLMConfig,

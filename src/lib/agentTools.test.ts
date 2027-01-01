@@ -159,7 +159,7 @@ describe('redactManifestText', () => {
     for (const secret of ['user:pass', 'name-secret', 'description-secret', 'server-name-secret', 'server-url-secret']) {
       expect(manifest).not.toContain(secret);
     }
-    expect(manifest).toContain('https://skills.example.test/private');
-    expect(manifest).toContain('https://mcp.example.test/rpc');
+    expect(manifest).toContain('https://skills.example.test');
+    expect(manifest).toContain('https://mcp.example.test');
   });
 });

@@ -210,11 +210,6 @@ export default function Setup() {
                 </Alert>
               )}
             </CardContent>
-            {termuxMessage && (
-              <CardContent>
-                <pre className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">{termuxMessage}</pre>
-              </CardContent>
-            )}
           </Card>
 
           <Card>

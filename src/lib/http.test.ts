@@ -5,6 +5,10 @@ const native = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true },
   CapacitorHttp: { request: native.request },
+  registerPlugin: () => ({
+    request: native.request,
+    cancel: vi.fn(),
+  }),
 }));
 
 import { httpText } from '@/lib/http';

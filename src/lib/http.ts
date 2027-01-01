@@ -25,6 +25,12 @@ interface NativeHttpResponse {
   headers?: Record<string, string>;
 }
 
+function normalizeHeaders(headers?: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+}
+
 interface DaHookerHttpPlugin {
   request(options: {
     requestId: string;
@@ -156,7 +162,7 @@ export async function httpText(
         status: response.status,
         ok: response.status >= 200 && response.status < 300,
         text,
-        headers: response.headers ?? {},
+        headers: normalizeHeaders(response.headers),
       };
     } catch (error) {
       if (options.signal?.aborted) throw abortedError();
