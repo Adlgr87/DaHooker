@@ -295,6 +295,12 @@ public class XposedStatusPlugin extends Plugin {
             call.reject("Invalid operationId");
             return;
         }
+        for (TermuxExecution execution : termuxExecutions.values()) {
+            if (operationId.equals(execution.operationId)) {
+                call.reject("A Termux execution with this operationId is already active");
+                return;
+            }
+        }
         try {
             if (!isInstalled(TERMUX_PACKAGE)) {
                 call.reject("Termux is not installed");
