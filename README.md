@@ -155,7 +155,7 @@ Runtime smoke coverage completed on the rooted `dahooker_test` AVD (Android 15 /
 
 A known non-fatal Capacitor SystemBars message was observed in an earlier WebView 124 smoke: `Error injecting safe area CSS: TypeError: Cannot read properties of null (reading 'style')`. It occurs while insets are injected before `document.documentElement` exists and did not prevent any route from loading.
 
-PR #3 consolidates the functional fixes proposed in PR #2 and adds the remaining APK audit, release, and runtime-evidence work. PR #2 remains open until the owner confirms that PR #3 supersedes it.
+PR #3 is merged and restored the Android build/audit baseline. This follow-up contains the subsequent Cubic re-review fixes and the verified runtime/build status above. PR #2 remains open until the owner confirms that the merged work supersedes it.
 
 ## Limitations
 
