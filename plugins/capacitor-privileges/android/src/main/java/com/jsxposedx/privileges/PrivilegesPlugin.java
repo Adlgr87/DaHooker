@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -46,15 +47,19 @@ public class PrivilegesPlugin extends Plugin {
     private static final int MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
     private static final class ActiveExecution {
-        Process process;
-        String shell;
-        String[] rootPrefix;
+        volatile Process process;
+        volatile String shell;
+        volatile String[] rootPrefix;
         volatile boolean cancelled;
         boolean terminating;
     }
 
     private PluginCall pendingPermissionCall;
     private final Map<String, ActiveExecution> activeExecutions = new ConcurrentHashMap<>();
+    private final Set<ActiveExecution> allExecutions = ConcurrentHashMap.newKeySet();
+    private volatile String[] cachedRootPrefix;
+    private volatile long cachedRootPrefixAtNanos;
+    private static final long ROOT_PREFIX_CACHE_NS = 5_000_000_000L;
 
     private final Shizuku.OnRequestPermissionResultListener permissionListener =
         (requestCode, grantResult) -> {
@@ -90,10 +95,11 @@ public class PrivilegesPlugin extends Plugin {
             pendingPermissionCall.reject("DaHooker closed before Shizuku permission returned");
             pendingPermissionCall = null;
         }
-        for (ActiveExecution execution : activeExecutions.values()) {
+        for (ActiveExecution execution : allExecutions) {
             execution.cancelled = true;
             terminateExecution(execution);
         }
+        allExecutions.clear();
         activeExecutions.clear();
         super.handleOnDestroy();
     }
@@ -102,6 +108,7 @@ public class PrivilegesPlugin extends Plugin {
     public void check(PluginCall call) {
         new Thread(() -> {
             try {
+                cachedRootPrefixAtNanos = 0;
                 boolean root = isRooted();
                 boolean shizukuRunning = isShizukuRunning();
                 JSObject result = new JSObject();
@@ -162,6 +169,7 @@ public class PrivilegesPlugin extends Plugin {
             }
         }
 
+        allExecutions.add(execution);
         new Thread(() -> {
             long started = System.nanoTime();
             Process process = null;
@@ -179,7 +187,12 @@ public class PrivilegesPlugin extends Plugin {
                     if (rootPrefix != null) {
                         List<String> rootCommand = new ArrayList<>(Arrays.asList(rootPrefix));
                         rootCommand.add(buildShellCommand(command, argList));
-                        process = new ProcessBuilder(rootCommand).start();
+                        try {
+                            process = new ProcessBuilder(rootCommand).start();
+                        } catch (Exception error) {
+                            cachedRootPrefixAtNanos = 0;
+                            throw error;
+                        }
                         execution.rootPrefix = rootPrefix;
                         shell = "root";
                     } else {
@@ -225,6 +238,7 @@ public class PrivilegesPlugin extends Plugin {
                 }
             } finally {
                 if (process != null && process.isAlive()) terminateExecution(execution);
+                allExecutions.remove(execution);
                 if (operationId != null && !operationId.isEmpty()) activeExecutions.remove(operationId);
             }
         }, "DaHooker-exec").start();
@@ -377,12 +391,13 @@ public class PrivilegesPlugin extends Plugin {
         try {
             Field field = process.getClass().getDeclaredField("pid");
             field.setAccessible(true);
-            return field.getInt(process);
+            Object value = field.get(process);
+            return value instanceof Number ? ((Number) value).intValue() : -1;
         } catch (Exception ignored) {
             try {
                 Method method = process.getClass().getMethod("pid");
                 Object value = method.invoke(process);
-                return value instanceof Integer ? (Integer) value : -1;
+                return value instanceof Number ? ((Number) value).intValue() : -1;
             } catch (Exception ignoredAgain) {
                 return -1;
             }
@@ -394,7 +409,8 @@ public class PrivilegesPlugin extends Plugin {
             + "parent=\"$1\"; "
             + "for stat in /proc/[0-9]*/stat; do "
             + "[ -r \"$stat\" ] || continue; "
-            + "rest=${stat##*) }; "
+            + "line=$(cat \"$stat\" 2>/dev/null) || continue; "
+            + "rest=${line##*) }; "
             + "set -- $rest; "
             + "[ \"$2\" = \"$parent\" ] || continue; "
             + "child=${stat#/proc/}; child=${child%/stat}; "
@@ -452,11 +468,14 @@ public class PrivilegesPlugin extends Plugin {
     }
 
     private String[] rootPrefix() {
+        long now = System.nanoTime();
+        if (now - cachedRootPrefixAtNanos < ROOT_PREFIX_CACHE_NS) return cachedRootPrefix;
         String[][] forms = {
             { "su", "0", "sh", "-c" },
             { "su", "-c" },
             { "su", "0", "-c" },
         };
+        String[] found = null;
         for (String[] form : forms) {
             Process process = null;
             try {
@@ -475,14 +494,19 @@ public class PrivilegesPlugin extends Plugin {
                     output.write(chunk, 0, Math.min(read, 8192 - output.size()));
                 }
                 String text = new String(output.toByteArray(), StandardCharsets.UTF_8);
-                if (process.exitValue() == 0 && text.contains("uid=0")) return form;
+                if (process.exitValue() == 0 && text.contains("uid=0")) {
+                    found = form;
+                    break;
+                }
             } catch (Exception ignored) {
                 // Try the next root syntax; some images accept only `su 0 ...`.
             } finally {
                 if (process != null && process.isAlive()) process.destroyForcibly();
             }
         }
-        return null;
+        cachedRootPrefix = found;
+        cachedRootPrefixAtNanos = now;
+        return found;
     }
 
     private boolean isShizukuInstalled() {

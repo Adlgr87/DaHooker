@@ -17,7 +17,13 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   // in Keystore-backed secure storage. Web builds keep the localStorage
   // fallback and migrate the legacy plaintext value on first native read.
   const [state, setState, ready] = useSecureLocalStorage<AgentState>(STORAGE_KEY, defaultState);
-  if (!ready) return null;
+  if (!ready) {
+    return (
+      <div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+        Loading secure agent state…
+      </div>
+    );
+  }
 
   const value: AgentContextValue = {
     state,

@@ -44,6 +44,8 @@ export function useToolchain() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [output, setOutput] = useState<Record<string, string>>({});
   const [verifying, setVerifying] = useState(false);
+  const verificationCounterRef = useRef(0);
+  const verificationRequestsRef = useRef<Record<string, number>>({});
 
   const updateStatus = useCallback((toolId: string, status: ToolStatus) => {
     statusesRef.current = { ...statusesRef.current, [toolId]: status };
@@ -77,18 +79,26 @@ export function useToolchain() {
     async (tool: ToolDefinition, options: { signal?: AbortSignal } = {}): Promise<ToolStatus> => {
       if (options.signal?.aborted) return statusesRef.current[tool.id] ?? 'unknown';
       const previous = statusesRef.current[tool.id] ?? 'unknown';
+      const requestId = ++verificationCounterRef.current;
+      verificationRequestsRef.current[tool.id] = requestId;
       updateStatus(tool.id, 'checking');
       if (!isNative) {
         updateStatus(tool.id, 'unknown');
+        delete verificationRequestsRef.current[tool.id];
         return 'unknown';
       }
       const ok = await runCheck(tool, options.signal);
+      if (verificationRequestsRef.current[tool.id] !== requestId) {
+        return statusesRef.current[tool.id] ?? previous;
+      }
       if (options.signal?.aborted) {
         updateStatus(tool.id, previous);
+        delete verificationRequestsRef.current[tool.id];
         return previous;
       }
       const status: ToolStatus = ok ? 'installed' : 'missing';
       updateStatus(tool.id, status);
+      delete verificationRequestsRef.current[tool.id];
       return status;
     },
     [isNative, runCheck, updateStatus],

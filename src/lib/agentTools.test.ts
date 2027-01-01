@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runAgentChat, type AgentToolContext } from '@/lib/agentTools';
 import { buildAgentManifest, type AgentState, type LLMConfig } from '@/lib/agentTypes';
+import { redactManifestText } from '@/lib/urls';
 
 const llm: LLMConfig = {
   provider: 'anthropic',
@@ -122,5 +123,13 @@ describe('buildAgentManifest', () => {
     expect(manifest).toContain('https://example.test');
     expect(manifest).not.toContain('/mcp');
     expect(manifest).not.toContain('user:pass');
+  });
+});
+
+describe('redactManifestText', () => {
+  it('redacts URI schemes that do not use //', () => {
+    expect(redactManifestText('data:text/plain,secret')).not.toContain('secret');
+    expect(redactManifestText('https:example.com?token=secret')).not.toContain('token');
+    expect(redactManifestText('ssh:user:pass@example.test')).not.toContain('user:pass');
   });
 });

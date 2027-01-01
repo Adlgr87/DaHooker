@@ -34,7 +34,7 @@ export function publicServerUrl(value?: string): string | null {
  * credential-bearing suffix behind.
  */
 export function redactManifestText(value: string): string {
-  return value.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>]+/gi, (match) => {
+  return value.replace(/\b[a-z][a-z0-9+.-]*:(?:\/\/)?[^\s<>]+/gi, (match) => {
     const trailing = match.match(/["')\]}.,;!?]+$/)?.[0] ?? '';
     const raw = trailing ? match.slice(0, -trailing.length) : match;
     return `${publicServerUrl(raw) ?? '[redacted-url]'}${trailing}`;

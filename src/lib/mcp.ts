@@ -18,19 +18,24 @@ interface RPCResponse {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const MAX_MCP_TOOLS = 200;
 const MAX_MCP_DESCRIPTION_CHARS = 2_000;
+const MAX_MCP_SCHEMA_CHARS = 16_384;
+const MAX_MCP_TOOL_PAYLOAD_CHARS = 128_000;
 
 function normalizeTool(value: unknown): MCPToolDefinition | null {
   if (!isRecord(value) || typeof value.name !== 'string' || !value.name.trim()) return null;
-  const inputSchema = isRecord(value.inputSchema) ? value.inputSchema : { type: 'object' };
+  const rawSchema = isRecord(value.inputSchema) ? value.inputSchema : { type: 'object' };
+  const inputSchema = JSON.stringify(rawSchema).length <= MAX_MCP_SCHEMA_CHARS
+    ? rawSchema
+    : { type: 'object', properties: {} };
   const description = typeof value.description === 'string'
     ? value.description.slice(0, MAX_MCP_DESCRIPTION_CHARS)
     : undefined;
-  return { name: value.name.trim(), description, inputSchema };
+  return { name: value.name, description, inputSchema };
 }
 
 function selectResponse(value: unknown, expectedId: number): RPCResponse {
@@ -197,6 +202,7 @@ export class HttpMCPClient {
   async refreshTools(signal?: AbortSignal): Promise<void> {
     const tools: MCPToolDefinition[] = [];
     const cursors = new Set<string>();
+    let toolPayloadChars = 0;
     let cursor: string | undefined;
     do {
       const result = await this.rpc('tools/list', cursor ? { cursor } : {}, signal) as {
@@ -208,6 +214,10 @@ export class HttpMCPClient {
           const tool = normalizeTool(value);
           if (!tool) continue;
           if (tools.length >= MAX_MCP_TOOLS) throw new Error(`MCP server exceeded ${MAX_MCP_TOOLS} tools`);
+          toolPayloadChars += JSON.stringify(tool).length;
+          if (toolPayloadChars > MAX_MCP_TOOL_PAYLOAD_CHARS) {
+            throw new Error(`MCP tool definitions exceeded ${MAX_MCP_TOOL_PAYLOAD_CHARS} characters`);
+          }
           tools.push(tool);
         }
       }

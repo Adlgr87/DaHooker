@@ -19,7 +19,7 @@ export function AppHeader() {
     const [path, query = ''] = to.split('?');
     if (location.pathname !== path) return false;
     if (to === '/settings') return location.search !== '?tab=llm';
-    if (to === '/settings?tab=llm') return !location.search || location.search === '?tab=llm';
+    if (to === '/settings?tab=llm') return location.search === '?tab=llm';
     return !query || location.search === `?${query}`;
   };
 
