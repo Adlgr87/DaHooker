@@ -45,7 +45,6 @@ export const HOOK_KEYS = [
   'removeScreenshotDetection',
   'removeCaptureDetection',
   'removeDialogs',
-  'modifiedVersion',
   'injectTip',
   'algorithmicTracking',
 ] as const;
@@ -208,7 +207,7 @@ const MAX_MESSAGE_CHARS = 48_000;
 const MAX_SKILL_CHARS = 12_000;
 const MAX_SYSTEM_CHARS = 8_000;
 const MAX_TOTAL_CONTEXT_CHARS = 64_000;
-const LOCAL_CONTEXT_CHARS = 12_000;
+const LOCAL_CONTEXT_CHARS = 6_000;
 const MAX_TOOL_CALLS_PER_ROUND = 16;
 
 function asToolArgs(value: unknown): Record<string, unknown> {
@@ -269,17 +268,15 @@ function fitOpenAIHistory(history: Array<Record<string, unknown>>, budget: numbe
   const groups: Array<Array<Record<string, unknown>>> = [];
   for (let index = 0; index < rest.length;) {
     const item = rest[index];
-    if (item.role === 'tool') {
+    if (item.role !== 'user') {
       index += 1;
       continue;
     }
     const group = [item];
     index += 1;
-    if (item.role === 'assistant' && Array.isArray(item.tool_calls)) {
-      while (index < rest.length && rest[index].role === 'tool') {
-        group.push(rest[index]);
-        index += 1;
-      }
+    while (index < rest.length && rest[index].role !== 'user') {
+      group.push(rest[index]);
+      index += 1;
     }
     groups.push(group);
   }
@@ -287,12 +284,18 @@ function fitOpenAIHistory(history: Array<Record<string, unknown>>, budget: numbe
   let remaining = budget - JSON.stringify(system).length;
   const selected: Array<Record<string, unknown>> = [];
   for (let index = groups.length - 1; index >= 0; index -= 1) {
-    const size = JSON.stringify(groups[index]).length;
-    if (size > remaining) break;
-    selected.unshift(...groups[index]);
-    remaining -= size;
+    const group = groups[index];
+    const size = JSON.stringify(group).length;
+    if (size <= remaining) {
+      selected.unshift(...group);
+      remaining -= size;
+      continue;
+    }
+    const user = group[0];
+    const content = typeof user.content === 'string' ? user.content : JSON.stringify(user.content ?? '');
+    if (remaining > 0) selected.unshift({ ...user, content: content.slice(0, remaining) });
+    break;
   }
-  while (selected.length > 0 && selected[0].role !== 'user') selected.shift();
   return [...system, ...selected];
 }
 
@@ -458,21 +461,27 @@ export async function runAgentChat(
   const signal = options.signal ?? context.signal;
   throwIfAborted(signal);
   const base = normalizeBaseUrl(llm.baseUrl, llm.provider);
-  const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
-  const system = buildSystemPrompt(baseSystem, options.skills);
-  const contextBudget = llm.provider === 'local' ? LOCAL_CONTEXT_CHARS : MAX_TOTAL_CONTEXT_CHARS;
-  const bounded = boundedMessages(messages, contextBudget - system.length);
   const toolContext = { ...context, signal };
   let clients: HttpMCPClient[] = [];
   try {
     const resolved = await resolveTools(toolContext, signal);
     clients = resolved.clients;
+    const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
+    const toolPayloadChars = JSON.stringify(resolved.definitions).length;
+    const baseBudget = llm.provider === 'local' ? LOCAL_CONTEXT_CHARS : MAX_TOTAL_CONTEXT_CHARS;
+    const contextBudget = Math.max(
+      2_000,
+      baseBudget - toolPayloadChars - (llm.provider === 'local' ? 2_048 : 0),
+    );
+    const system = buildSystemPrompt(baseSystem, options.skills)
+      .slice(0, Math.max(0, Math.floor(contextBudget / 2)));
+    const bounded = boundedMessages(messages, Math.max(0, contextBudget - system.length));
     if (llm.provider === 'anthropic') {
       return await runAnthropicChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
     }
     return await runOpenAIChat(base, llm, bounded, system, toolContext, maxRounds, signal, resolved.definitions, resolved.mcpTools, contextBudget);
   } finally {
-    await Promise.allSettled(clients.map((client) => client.close()));
+    await Promise.allSettled(clients.map((client) => client.close(signal)));
   }
 }
 

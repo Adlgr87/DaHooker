@@ -114,6 +114,32 @@ describe('HttpMCPClient', () => {
     });
   });
 
+  it('rejects array schemas and preserves remote tool names', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(
+        { jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-06-18' } },
+        200,
+        { 'Mcp-Session-Id': 'session-schema' },
+      ))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(jsonResponse({
+        jsonrpc: '2.0',
+        id: 2,
+        result: {
+          tools: [
+            { name: ' read_file ', inputSchema: [] },
+            { name: 'huge_schema', inputSchema: { type: 'object', description: 'x'.repeat(20_000) } },
+          ],
+        },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new HttpMCPClient(server);
+    await client.initialize();
+    expect(client.tools[0]).toMatchObject({ name: ' read_file ', inputSchema: { type: 'object' } });
+    expect(client.tools[1].inputSchema).toEqual({ type: 'object', properties: {} });
+  });
+
   it('reinitializes once after a stale-session 404 and retries the request', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse(

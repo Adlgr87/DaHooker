@@ -34,8 +34,12 @@ export function buildLocalInstallCommand(): string {
   return 'pkg install -y llama-cpp curl coreutils';
 }
 
-export function buildLocalDownloadCommand(url: string): string {
+export function buildLocalDownloadCommand(url: string, expectedSha256?: string): string {
   validateModelUrl(url);
+  const checksum = expectedSha256?.trim().toLowerCase();
+  if (checksum && !/^[a-f0-9]{64}$/.test(checksum)) {
+    throw new Error('Model checksum must be a 64-character SHA-256 hex value');
+  }
   const target = `${LOCAL_MODEL_DIR}/${modelFileName(url)}`;
   return [
     'set -e',
@@ -44,15 +48,14 @@ export function buildLocalDownloadCommand(url: string): string {
     `key=$(printf '%s' ${shellQuote(url)} | sha256sum | cut -d ' ' -f1)`,
     'part="${target}.${key}.part"',
     `curl -fL --retry 3 --retry-delay 2 -C - -o "$part" ${shellQuote(url)}`,
+    '[ -s "$part" ] || { echo "Downloaded model is empty" >&2; exit 1; }',
+    ...(checksum ? [`printf '%s  %s\\n' ${shellQuote(checksum)} "$part" | sha256sum -c -`] : []),
     'mv "$part" "$target"',
     'ls -lh "$target"',
   ].join('\n');
 }
 
-function stopOldServerScript(model?: string): string {
-  const modelCheck = model
-    ? ` && tr '\\0' '\\n' < "/proc/$oldpid/cmdline" 2>/dev/null | grep -Fxq ${shellQuote(model)}`
-    : '';
+function stopOldServerScript(): string {
   return [
     `if [ -f ${shellQuote(LOCAL_MODEL_PID_FILE)} ]; then`,
     `  oldpid=$(cat ${shellQuote(LOCAL_MODEL_PID_FILE)} 2>/dev/null || true)`,
@@ -60,15 +63,25 @@ function stopOldServerScript(model?: string): string {
     "    ''|*[!0-9]*) rm -f " + shellQuote(LOCAL_MODEL_PID_FILE) + ' ;;',
     '    *)',
     '      if [ -r "/proc/$oldpid/cmdline" ] && ',
-    "        tr '\\0' '\\n' < \"/proc/$oldpid/cmdline\" 2>/dev/null | grep -Fq 'llama-server'" + modelCheck + '; then',
+    "        tr '\\0' '\\n' < \"/proc/$oldpid/cmdline\" 2>/dev/null | grep -Fq 'llama-server'; then",
     '        kill "$oldpid" 2>/dev/null || true',
     '        i=0',
     '        while kill -0 "$oldpid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done',
     '        if kill -0 "$oldpid" 2>/dev/null; then kill -KILL "$oldpid" 2>/dev/null || true; sleep 0.2; fi',
+    '        if [ -r "/proc/$oldpid/cmdline" ] && ',
+    "          tr '\\0' '\\n' < \"/proc/$oldpid/cmdline\" 2>/dev/null | grep -Fq 'llama-server'; then",
+    '          echo "llama-server did not stop" >&2',
+    '        else',
+    '          echo stopped',
+    '        fi',
+    '      else',
+    '        echo "not running"',
     '      fi',
     `      rm -f ${shellQuote(LOCAL_MODEL_PID_FILE)}`,
     '      ;;',
     '  esac',
+    'else',
+    '  echo "not running"',
     'fi',
   ].join('\n');
 }
@@ -79,7 +92,7 @@ export function buildLocalStartCommand(url: string): string {
   return [
     'set -e',
     `mkdir -p ${LOCAL_MODEL_DIR}`,
-    stopOldServerScript(model),
+    stopOldServerScript(),
     'i=0',
     'while curl -fsS --max-time 1 http://127.0.0.1:8080/health >/dev/null 2>&1 && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done',
     `nohup llama-server -m ${shellQuote(model)} --alias local --host 127.0.0.1 --port 8080 -c 4096 -np 2 > ${shellQuote(LOCAL_MODEL_LOG_FILE)} 2>&1 &`,
@@ -96,10 +109,7 @@ export function buildLocalStartCommand(url: string): string {
 }
 
 export function buildLocalStopCommand(): string {
-  return [
-    stopOldServerScript(),
-    'if [ -r "/proc/$oldpid/cmdline" ] && kill -0 "$oldpid" 2>/dev/null; then echo stopped; else echo "not running"; fi',
-  ].join('\n');
+  return stopOldServerScript();
 }
 
 export async function waitForLocalServer(timeoutMs = 120_000): Promise<boolean> {

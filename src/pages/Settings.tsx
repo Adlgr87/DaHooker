@@ -93,6 +93,7 @@ function LlmSettings() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [modelUrl, setModelUrl] = useState(DEFAULT_LOCAL_MODEL_URL);
+  const [modelChecksum, setModelChecksum] = useState('');
   const [localBusy, setLocalBusy] = useState<string | null>(null);
   const [localMessage, setLocalMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -208,7 +209,7 @@ function LlmSettings() {
       const command = action === 'install'
         ? buildLocalInstallCommand()
         : action === 'download'
-          ? buildLocalDownloadCommand(modelUrl)
+          ? buildLocalDownloadCommand(modelUrl, modelChecksum.trim() || undefined)
           : action === 'start'
             ? buildLocalStartCommand(modelUrl)
             : buildLocalStopCommand();
@@ -376,6 +377,19 @@ function LlmSettings() {
               onChange={(event) => setModelUrl(event.target.value)}
               placeholder="https://huggingface.co/.../model-Q4_K_M.gguf"
             />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="local-model-checksum">Expected SHA-256 (optional)</Label>
+            <Input
+              id="local-model-checksum"
+              value={modelChecksum}
+              onChange={(event) => setModelChecksum(event.target.value)}
+              placeholder="64-character SHA-256 from the model publisher"
+              className="font-mono text-xs"
+            />
+            <p className="text-xs text-muted-foreground">
+              When supplied, the downloaded file is verified before it replaces the final GGUF.
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button

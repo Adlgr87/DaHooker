@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -30,6 +31,11 @@ describe('local model commands', () => {
     expect(download).toContain(`${LOCAL_MODEL_DIR}/model-Q4_K_M.gguf`);
     expect(modelFileName(url)).toBe('model-Q4_K_M.gguf');
 
+    const checksum = 'a'.repeat(64);
+    const verifiedDownload = buildLocalDownloadCommand(url, checksum);
+    expect(verifiedDownload).toContain(`printf '%s  %s\\n' ${shellQuote(checksum)} "$part" | sha256sum -c -`);
+    expect(() => buildLocalDownloadCommand(url, 'bad-checksum')).toThrow(/SHA-256/);
+
     const start = buildLocalStartCommand(url);
     expect(start).not.toContain('&;');
     expect(start).toContain('llama-server');
@@ -39,5 +45,10 @@ describe('local model commands', () => {
     expect(start).toContain('http://127.0.0.1:8080/health');
     expect(buildLocalStopCommand()).toContain('llama-server.pid');
     expect(buildLocalStopCommand()).toContain('/proc/$oldpid/cmdline');
+    expect(buildLocalStopCommand()).toContain('echo stopped');
+    expect(buildLocalStopCommand()).toContain('echo "not running"');
+    expect(start).not.toContain('grep -Fxq');
+    expect(() => execFileSync('bash', ['-n', '-c', start], { stdio: 'pipe' })).not.toThrow();
+    expect(() => execFileSync('bash', ['-n', '-c', buildLocalStopCommand()], { stdio: 'pipe' })).not.toThrow();
   });
 });

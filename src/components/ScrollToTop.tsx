@@ -13,8 +13,13 @@ export function ScrollToTop() {
     const timer = window.setTimeout(() => {
       frame = window.requestAnimationFrame(() => {
         const target = document.getElementById(hash.slice(1));
-        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        target?.focus({ preventScroll: true });
+        if (!target) {
+          window.scrollTo(0, 0);
+          return;
+        }
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+        target.focus({ preventScroll: true });
       });
     }, 0);
     return () => {

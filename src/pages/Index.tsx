@@ -110,7 +110,6 @@ const Index = () => {
   useEffect(() => {
     void privileges.refresh();
     void xposed.refresh();
-    void toolchain.verifyAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -462,7 +461,7 @@ const Index = () => {
       </section>
 
       {/* Device toolkit */}
-      <section className="container pb-12">
+      <section id="toolkit" className="container pb-12">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-xl font-semibold">Device toolkit</h2>
           <Button
