@@ -41,6 +41,7 @@ export function useToolchain() {
   const { runInTermux } = xposed;
   const [statuses, setStatuses] = useState<Record<string, ToolStatus>>({});
   const statusesRef = useRef<Record<string, ToolStatus>>({});
+  const committedStatusesRef = useRef<Record<string, ToolStatus>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [output, setOutput] = useState<Record<string, string>>({});
   const [verifying, setVerifying] = useState(false);
@@ -68,9 +69,13 @@ export function useToolchain() {
           return false;
         }
       }
-      const result = await exec('sh', ['-c', tool.check], { signal });
-      if (!result || result.cancelled || signal?.aborted) return false;
-      return result.exitCode === 0 && (result.stdout.trim().length > 0 || result.stderr.trim().length > 0);
+      try {
+        const result = await exec('sh', ['-c', tool.check], { signal });
+        if (!result || result.cancelled || signal?.aborted) return false;
+        return result.exitCode === 0 && (result.stdout.trim().length > 0 || result.stderr.trim().length > 0);
+      } catch {
+        return false;
+      }
     },
     [exec, isNative, runInTermux],
   );
@@ -78,25 +83,35 @@ export function useToolchain() {
   const verifyOne = useCallback(
     async (tool: ToolDefinition, options: { signal?: AbortSignal } = {}): Promise<ToolStatus> => {
       if (options.signal?.aborted) return statusesRef.current[tool.id] ?? 'unknown';
-      const previous = statusesRef.current[tool.id] ?? 'unknown';
+      const previous = committedStatusesRef.current[tool.id]
+        ?? (statusesRef.current[tool.id] === 'checking' ? 'unknown' : statusesRef.current[tool.id])
+        ?? 'unknown';
       const requestId = ++verificationCounterRef.current;
       verificationRequestsRef.current[tool.id] = requestId;
       updateStatus(tool.id, 'checking');
       if (!isNative) {
+        committedStatusesRef.current[tool.id] = 'unknown';
         updateStatus(tool.id, 'unknown');
         delete verificationRequestsRef.current[tool.id];
         return 'unknown';
       }
-      const ok = await runCheck(tool, options.signal);
+      let ok: boolean;
+      try {
+        ok = await runCheck(tool, options.signal);
+      } catch {
+        ok = false;
+      }
       if (verificationRequestsRef.current[tool.id] !== requestId) {
         return statusesRef.current[tool.id] ?? previous;
       }
       if (options.signal?.aborted) {
+        committedStatusesRef.current[tool.id] = previous;
         updateStatus(tool.id, previous);
         delete verificationRequestsRef.current[tool.id];
         return previous;
       }
       const status: ToolStatus = ok ? 'installed' : 'missing';
+      committedStatusesRef.current[tool.id] = status;
       updateStatus(tool.id, status);
       delete verificationRequestsRef.current[tool.id];
       return status;

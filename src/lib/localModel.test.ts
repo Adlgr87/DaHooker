@@ -34,6 +34,7 @@ describe('local model commands', () => {
     const checksum = 'a'.repeat(64);
     const verifiedDownload = buildLocalDownloadCommand(url, checksum);
     expect(verifiedDownload).toContain(`printf '%s  %s\\n' ${shellQuote(checksum)} "$part" | sha256sum -c -`);
+    expect(verifiedDownload).toContain('then rm -f "$part"; exit 1; fi');
     expect(() => buildLocalDownloadCommand(url, 'bad-checksum')).toThrow(/SHA-256/);
 
     const start = buildLocalStartCommand(url);
@@ -47,6 +48,7 @@ describe('local model commands', () => {
     expect(buildLocalStopCommand()).toContain('/proc/$oldpid/cmdline');
     expect(buildLocalStopCommand()).toContain('echo stopped');
     expect(buildLocalStopCommand()).toContain('echo "not running"');
+    expect(buildLocalStopCommand()).toContain('echo "llama-server did not stop" >&2\n          exit 1');
     expect(start).not.toContain('grep -Fxq');
     expect(() => execFileSync('bash', ['-n', '-c', start], { stdio: 'pipe' })).not.toThrow();
     expect(() => execFileSync('bash', ['-n', '-c', buildLocalStopCommand()], { stdio: 'pipe' })).not.toThrow();

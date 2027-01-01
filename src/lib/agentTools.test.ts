@@ -131,5 +131,8 @@ describe('redactManifestText', () => {
     expect(redactManifestText('data:text/plain,secret')).not.toContain('secret');
     expect(redactManifestText('https:example.com?token=secret')).not.toContain('token');
     expect(redactManifestText('ssh:user:pass@example.test')).not.toContain('user:pass');
+    expect(redactManifestText('https://example.test/path with?token=secret')).not.toContain('secret');
+    expect(redactManifestText('https://example.test/path with?token=secret')).not.toContain('with?token');
+    expect(redactManifestText('See https://example.test/path for details.')).toBe('See https://example.test for details.');
   });
 });

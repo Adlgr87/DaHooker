@@ -251,7 +251,7 @@ export class HttpMCPClient {
         method: 'DELETE',
         headers,
         timeoutMs: 10_000,
-        signal,
+        signal: signal?.aborted ? undefined : signal,
       });
     } catch {
       // Session cleanup is best-effort; an expired session is already gone.
@@ -271,13 +271,13 @@ export async function connectHttpMcpServers(
         await client.initialize(signal);
         clients.push(client);
       } catch (error) {
-        await client.close(signal);
+        await client.close();
         throw error;
       }
     }
     return clients;
   } catch (error) {
-    await Promise.allSettled(clients.map((client) => client.close(signal)));
+    await Promise.allSettled(clients.map((client) => client.close()));
     throw error;
   }
 }
@@ -288,6 +288,6 @@ export async function testHttpMcpServer(server: MCPServer, signal?: AbortSignal)
     await client.initialize(signal);
     return client.tools.length;
   } finally {
-    await client.close(signal);
+    await client.close();
   }
 }

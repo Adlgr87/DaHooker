@@ -405,7 +405,7 @@ public class PrivilegesPlugin extends Plugin {
     }
 
     private static String killTreeScript(int pid) {
-        return "kill_tree() { "
+        return "kill_tree() ( "
             + "parent=\"$1\"; "
             + "for stat in /proc/[0-9]*/stat; do "
             + "[ -r \"$stat\" ] || continue; "
@@ -418,7 +418,7 @@ public class PrivilegesPlugin extends Plugin {
             + "done; "
             + "kill -TERM \"$parent\" 2>/dev/null || true; "
             + "kill -KILL \"$parent\" 2>/dev/null || true; "
-            + "}; kill_tree " + pid;
+            + "); kill_tree " + pid;
     }
 
     private static final class StreamReader implements Runnable {
@@ -469,7 +469,7 @@ public class PrivilegesPlugin extends Plugin {
 
     private String[] rootPrefix() {
         long now = System.nanoTime();
-        if (now - cachedRootPrefixAtNanos < ROOT_PREFIX_CACHE_NS) return cachedRootPrefix;
+        if (now - cachedRootPrefixAtNanos < ROOT_PREFIX_CACHE_NS && cachedRootPrefixAtNanos != 0) return cachedRootPrefix;
         String[][] forms = {
             { "su", "0", "sh", "-c" },
             { "su", "-c" },
@@ -505,7 +505,7 @@ public class PrivilegesPlugin extends Plugin {
             }
         }
         cachedRootPrefix = found;
-        cachedRootPrefixAtNanos = now;
+        cachedRootPrefixAtNanos = System.nanoTime();
         return found;
     }
 
