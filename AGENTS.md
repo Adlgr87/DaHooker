@@ -39,6 +39,7 @@ Load the matching skill under `.agents/skills/` before starting one of these:
 | Xposed variants, hooks, `java_init.list`, R8 | `dahooker-xposed-module` |
 | GGUF download, `llama-server`, local inference | `dahooker-local-model` |
 | Agent loop, approvals, MCP trust | `dahooker-agent-tools` |
+| Generating Xposed modules / Frida hooks | `dahooker-mod-generator` |
 | Claiming something is safe / triaging findings | `dahooker-security-review` |
 | Device smoke on the AVD | `dahooker-avd-smoke` |
 | Adding tests | `dahooker-testing` |
@@ -58,6 +59,7 @@ The project was bootstrapped from a Nostr-client template. `@nostrify/*`, `src/c
 - **Downloads must stay HTTPS end to end** (`--proto-redir '=https'`) and a model download requires its SHA-256.
 - **Never commit** `key.properties`, `release.jks`, `.env`, API keys, GGUF files, or `node_modules/`.
 - **Hooks always cover DaHooker itself, plus any package listed in `hookTargets`** (and scoped in LSPosed). State is written only for the DaHooker process. Do not claim a foreign APK was hooked unless it was verified on a device.
+- **Generated code is a starting point.** `generate_xposed_module` / `generate_frida_hook` store a project or script, but nothing compiles or loads it here and the entry bodies ship as logging placeholders. Never tell the user a generated mod works — say what they must replace and test. Derive hook points from `jadx`/`analyze_so`, never invent them.
 
 ## Tests
 
@@ -70,6 +72,7 @@ There is no Java unit-test coverage for the Android plugins yet; `android/app/sr
 - `src/lib/agentTools.ts` — agent loop, approvals, tool execution.
 - `src/lib/mcp.ts` — Streamable HTTP MCP client.
 - `src/lib/localModel.ts` — GGUF download + `llama-server` command generation (also exports `shellQuote`).
+- `src/lib/modGenerator.ts` — agent mod/hook builders (pure, unit-tested).
 - `src/lib/http.ts`, `src/lib/urls.ts` — HTTP transport and URL allowlist.
 - `src/pages/` — `Index`, `Setup`, `Project`, `Settings`, `Parity`.
 - `plugins/capacitor-privileges/android/` — `PrivilegesPlugin`, `DaHookerHttpPlugin`.

@@ -13,7 +13,7 @@ description: The DaHooker AI agent — approval gate for privileged tools, MCP u
 
 ```
 exec_privileged, run_termux, install_tool, toggle_hook, frida_control,
-analyze_so, check_toolchain
+analyze_so, check_toolchain, generate_xposed_module, generate_frida_hook
 ```
 
 If you add a tool that reaches root/Shizuku/Termux/Frida/the Xposed module, **add it to this set**. The UI shows one "Allow once" dialog per request; approvals are single-use and invalidated on tab change and unmount. A tool missing from the set runs with no dialog — that is the exact hole the last audit found (`analyze_so` read arbitrary files as root).

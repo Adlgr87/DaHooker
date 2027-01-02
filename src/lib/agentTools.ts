@@ -1,5 +1,13 @@
 import type { AgentSkill, LLMConfig, MCPServer } from '@/lib/agentTypes';
 import { httpText } from '@/lib/http';
+import {
+  buildFridaScript,
+  buildXposedModuleProject,
+  MAX_HOOKS,
+  type GeneratedFile,
+  type HookSpec,
+  type ModSpec,
+} from '@/lib/modGenerator';
 import { connectHttpMcpServers, type HttpMCPClient, type MCPToolDefinition } from '@/lib/mcp';
 import { parseHttpUrl, redactManifestText } from '@/lib/urls';
 
@@ -37,6 +45,10 @@ export interface AgentToolContext {
   toggleHook: (hook: string) => Promise<string>;
   fridaControl: (action: 'start' | 'stop' | 'status', options?: { signal?: AbortSignal }) => Promise<string>;
   analyzeSo: (path: string, options?: { signal?: AbortSignal }) => Promise<string>;
+  /** Persist an agent-generated Xposed module project in the Mods catalog. */
+  generateMod: (spec: ModSpec, files: GeneratedFile[]) => Promise<string>;
+  /** Persist an agent-generated Frida hook script. */
+  generateFridaHook: (target: string, script: string) => Promise<string>;
 }
 
 export const HOOK_KEYS = [
@@ -189,6 +201,47 @@ const TOOL_DEFINITIONS: AgentTool[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_xposed_module',
+      description:
+        'Generate a complete Xposed module project (entry class, manifest, gradle, proguard rules and entry list) that hooks the methods you specify. This is how you turn a reversing finding into a mod. Requires approval. The project is stored in the Mods catalog; it is not built or loaded here.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Project name, kebab-case' },
+          package_id: { type: 'string', description: 'Java package id, e.g. com.example.myhooks' },
+          api: { type: 'string', enum: ['legacy', 'api102'] },
+          entry_class: { type: 'string', description: 'Entry class name (default derived from the name)' },
+          target_package: { type: 'string', description: 'Package the hook applies to (optional)' },
+          summary: { type: 'string', description: 'What this module does' },
+          hooks_json: {
+            type: 'string',
+            description:
+              'JSON array of { "className": "com.app.Class", "methodName": "onCreate", "action": "before" }',
+          },
+        },
+        required: ['name', 'package_id', 'api', 'summary', 'hooks_json'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_frida_hook',
+      description:
+        'Write a Frida hook script for a target package or pid. Use after inspecting classes with jadx. Requires approval. Stored in the Scripts catalog.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Target package name or pid' },
+          script: { type: 'string', description: 'Complete Frida JavaScript (Java.perform, Java.use, ...)' },
+        },
+        required: ['target', 'script'],
+      },
+    },
+  },
 ];
 
 type ToolName =
@@ -199,7 +252,33 @@ type ToolName =
   | 'xposed_status'
   | 'toggle_hook'
   | 'frida_control'
-  | 'analyze_so';
+  | 'analyze_so'
+  | 'generate_xposed_module'
+  | 'generate_frida_hook';
+
+/** Parse the compact hook list the model sends as a JSON string. */
+function parseHookSpecs(raw: unknown): HookSpec[] {
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('hooks_json is required');
+  if (raw.length > 20_000) throw new Error('hooks_json is too large');
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('hooks_json must be an array');
+  if (parsed.length === 0) throw new Error('hooks_json must describe at least one hook');
+  if (parsed.length > MAX_HOOKS) throw new Error(`At most ${MAX_HOOKS} hooks per module`);
+  return parsed.map((entry, index) => {
+    if (!entry || typeof entry !== 'object') throw new Error(`hooks[${index}] must be an object`);
+    const record = entry as Record<string, unknown>;
+    const className = String(record.className ?? '').trim();
+    const methodName = String(record.methodName ?? '').trim();
+    const action = record.action == null ? 'before' : String(record.action);
+    if (!className || !methodName) {
+      throw new Error(`hooks[${index}] needs both className and methodName`);
+    }
+    if (action !== 'before' && action !== 'after') {
+      throw new Error(`hooks[${index}].action must be "before" or "after"`);
+    }
+    return { className, methodName, action };
+  });
+}
 
 const MAX_TOOL_OUTPUT_CHARS = 24_000;
 const MAX_HISTORY_MESSAGES = 12;
@@ -606,6 +685,8 @@ const APPROVAL_REQUIRED_TOOLS = new Set<string>([
   'frida_control',
   'analyze_so',
   'check_toolchain',
+  'generate_xposed_module',
+  'generate_frida_hook',
 ]);
 
 interface ResolvedMCPTool {
@@ -758,6 +839,26 @@ async function executeTool(
         );
       case 'analyze_so':
         return context.analyzeSo(String(args.path ?? ''), { signal: context.signal });
+      case 'generate_xposed_module': {
+        const spec: ModSpec = {
+          name: String(args.name ?? ''),
+          packageId: String(args.package_id ?? ''),
+          api: args.api === 'api102' ? 'api102' : 'legacy',
+          entryClass: args.entry_class ? String(args.entry_class) : undefined,
+          targetPackage: args.target_package ? String(args.target_package) : undefined,
+          summary: String(args.summary ?? ''),
+          hooks: parseHookSpecs(args.hooks_json),
+        };
+        // Validation and generation throw on bad input; the model sees the
+        // message and can correct the call.
+        const files = buildXposedModuleProject(spec);
+        return context.generateMod(spec, files);
+      }
+      case 'generate_frida_hook': {
+        const target = String(args.target ?? '').trim();
+        const script = buildFridaScript(String(args.script ?? ''), target);
+        return context.generateFridaHook(target, script);
+      }
       default:
         return `Unknown tool: ${String(name)}`;
     }
