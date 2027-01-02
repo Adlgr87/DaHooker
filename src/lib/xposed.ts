@@ -29,6 +29,8 @@ export interface XposedConfig {
   hideXposed?: boolean;
   hideApps?: string[];
   modifiedVersion?: string;
+  /** Extra packages the Xposed module should hook (in addition to DaHooker itself). */
+  hookTargets?: string[];
   injectTip?: boolean;
   removeDialogs?: boolean;
   algorithmicTracking?: boolean;

@@ -1,7 +1,7 @@
 apply plugin: 'com.android.library'
 
 android {
-    namespace "com.jsxposedx.xposed"
+    namespace "com.dahooker.xposed"
     compileSdk rootProject.ext.compileSdkVersion
 
     defaultConfig {

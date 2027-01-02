@@ -1,4 +1,4 @@
-package com.jsxposedx.privileges;
+package com.dahooker.privileges;
 
 import android.content.Intent;
 import android.content.pm.PackageInfo;

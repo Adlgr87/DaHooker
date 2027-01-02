@@ -5,7 +5,7 @@ description: The DaHooker Xposed module — legacy API 82 vs libxposed API 102 v
 
 # Xposed module
 
-`plugins/capacitor-xposed/` builds a **self-process hook lab**: it hooks DaHooker's own process (`com.jsxposedx.web`) and intentionally returns early for every other package. Third-party app injection is **not** implemented — never describe it as if it were.
+`plugins/capacitor-xposed/` implements the DaHooker hook engine. It **always** hooks DaHooker's own process (`com.dahooker.app`) so the UI ↔ module round-trip keeps working, and additionally hooks every package listed in the `hookTargets` config array — provided LSPosed/Vector is scoped to those packages. Foreign-package hooking has not been verified on a device; treat it as NO MEDIDO until it is.
 
 ## Two variants, one active at a time
 
@@ -28,13 +28,20 @@ description: The DaHooker Xposed module — legacy API 82 vs libxposed API 102 v
 -adaptresourcefilecontents META-INF/xposed/java_init.list
 ```
 
-Verify after a release build: `unzip -p .../app-release-unsigned.apk META-INF/xposed/java_init.list` must print `com.jsxposedx.xposed.ModernHook`.
+Verify after a release build: `unzip -p .../app-release-unsigned.apk META-INF/xposed/java_init.list` must print `com.dahooker.xposed.ModernHook`.
 
 ## State and IPC
 
 - `getState()` reports `loaded` only when the persisted PID equals `Process.myPid()`.
 - Config/state persistence: the module hooks write temp + fsync + rename; `XposedStatusPlugin.writeFile` uses `ATOMIC_MOVE` with a non-atomic fallback. Treat the plugin file as the weaker of the two.
 - Termux results arrive through DaHooker's own `PendingIntent`, so the receiver cannot check the caller's UID. It is authenticated by a 128-bit random token compared in constant time. Do not weaken that comparison to `String.equals`, and do not claim the receiver is spoof-proof.
+
+## Target packages
+
+- The UI writes `hookTargets: string[]` into `xposed_config.json`; the module hooks its own package plus every non-empty entry.
+- Each target must also be selected in the LSPosed/Vector scope, otherwise the framework never loads the module there. `scope.list` only lists DaHooker itself for this reason.
+- State (`xposed_state.json`) is written **only** for the DaHooker process; foreign packages never overwrite it.
+- Config resolution order: our own `filesDir` → `/data/data/com.dahooker.app/files/xposed_config.json` by absolute path (works when the host process has sufficient privileges) → empty config. In an unprivileged foreign process the target list is therefore unknown and nothing is hooked; do not claim otherwise.
 
 ## Hook coverage limits
 

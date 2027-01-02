@@ -1,4 +1,4 @@
-package com.jsxposedx.web;
+package com.dahooker.app;
 
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;

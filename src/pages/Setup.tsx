@@ -220,8 +220,8 @@ export default function Setup() {
               </div>
               <CardTitle>Xposed module</CardTitle>
               <CardDescription>
-                Enable DaHooker in LSPosed/Vector to load the self-process hook lab.
-                This build does not inject third-party apps.
+                Enable DaHooker in LSPosed/Vector to load hooks into its own process, and add any
+                hookTargets packages to the module scope to hook them as well.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">

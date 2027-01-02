@@ -1,4 +1,4 @@
-package com.jsxposedx.xposed;
+package com.dahooker.xposed;
 
 import android.app.Activity;
 import android.app.Dialog;
@@ -23,8 +23,10 @@ import java.io.IOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 import io.github.libxposed.api.XposedInterface;
@@ -41,7 +43,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 public class ModernHook extends XposedModule {
 
     private static final String TAG = "DaHooker102";
-    private static final String PACKAGE = "com.jsxposedx.web";
+    private static final String PACKAGE = "com.dahooker.app";
     private File appFilesDir;
     private final Map<Activity, View> overlays = new WeakHashMap<>();
 
@@ -55,15 +57,22 @@ public class ModernHook extends XposedModule {
         boolean removeDialogs;
         boolean removeCaptureDetection;
         boolean algorithmicTracking;
+        /** Other packages this module should hook, written by the app UI. */
+        List<String> hookTargets = new ArrayList<>();
     }
 
     @Override
     public void onPackageLoaded(PackageLoadedParam param) {
-        if (!PACKAGE.equals(param.getPackageName())) return;
         if (!param.isFirstPackage()) return;
-        appFilesDir = new File(param.getApplicationInfo().dataDir, "files");
+        boolean self = PACKAGE.equals(param.getPackageName());
+        if (self && param.getApplicationInfo() != null) {
+            appFilesDir = new File(param.getApplicationInfo().dataDir, "files");
+        }
 
         Config config = readConfig();
+        Set<String> targets = targetPackages(config);
+        if (!targets.contains(param.getPackageName())) return;
+
         List<String> applied = new ArrayList<>();
         ClassLoader cl = param.getDefaultClassLoader();
 
@@ -108,7 +117,9 @@ public class ModernHook extends XposedModule {
             log(Log.ERROR, TAG, "hook installation failed: " + t.getMessage(), t);
         }
 
-        writeState(applied);
+        // State describes the DaHooker process only; foreign packages have their
+        // own data directory and must not overwrite it.
+        if (self && appFilesDir != null) writeState(applied);
     }
 
     private void hookHideRoot(ClassLoader cl) throws Exception {
@@ -299,11 +310,33 @@ public class ModernHook extends XposedModule {
             : new File("/data/data/" + PACKAGE + "/files");
     }
 
+    /**
+     * Packages the module should touch: DaHooker itself (always, so the UI ↔
+     * module round-trip keeps working) plus whatever the user listed as targets.
+     */
+    private static Set<String> targetPackages(Config config) {
+        Set<String> targets = new HashSet<>();
+        targets.add(PACKAGE);
+        if (config != null && config.hookTargets != null) {
+            for (String target : config.hookTargets) {
+                if (target != null && !target.trim().isEmpty()) {
+                    targets.add(target.trim());
+                }
+            }
+        }
+        return targets;
+    }
+
     private Config readConfig() {
         Config config = new Config();
         try {
-            File file = new File(filesDir(), "xposed_config.json");
-            if (!file.exists()) return config;
+            File file = appFilesDir != null ? new File(filesDir(), "xposed_config.json") : null;
+            if (file == null || !file.exists()) {
+                // Hooked into a foreign process; see MainHook.readConfig().
+                File foreign = new File("/data/data/" + PACKAGE + "/files", "xposed_config.json");
+                if (foreign.exists()) file = foreign;
+            }
+            if (file == null || !file.exists()) return config;
             StringBuilder builder = new StringBuilder();
             try (FileReader reader = new FileReader(file)) {
                 char[] buffer = new char[4096];
@@ -325,6 +358,12 @@ public class ModernHook extends XposedModule {
             if (apps != null) {
                 for (int i = 0; i < apps.length(); i++) {
                     config.hideApps.add(apps.getString(i));
+                }
+            }
+            JSONArray targets = json.optJSONArray("hookTargets");
+            if (targets != null) {
+                for (int i = 0; i < targets.length(); i++) {
+                    config.hookTargets.add(targets.getString(i));
                 }
             }
         } catch (Throwable t) {

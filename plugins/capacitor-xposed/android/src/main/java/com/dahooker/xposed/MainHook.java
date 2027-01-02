@@ -1,4 +1,4 @@
-package com.jsxposedx.xposed;
+package com.dahooker.xposed;
 
 import android.app.Activity;
 import android.app.Application;
@@ -24,8 +24,10 @@ import java.io.IOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -43,14 +45,14 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  * applied to `filesDir/xposed_state.json` so the Capacitor UI can show the
  * live module state.
  *
- * Only our own process (`com.jsxposedx.web`) is hooked here, which is what
+ * Only our own process (`com.dahooker.app`) is hooked here, which is what
  * makes the UI ↔ module round-trip possible: when LSPosed/Vector scopes this
  * app, the module runs inside this process and can read/write its files.
  */
 public class MainHook implements IXposedHookLoadPackage {
 
     public static final String TAG = "DaHooker";
-    private static final String PACKAGE = "com.jsxposedx.web";
+    private static final String PACKAGE = "com.dahooker.app";
     private static final String CONFIG_FILE = "xposed_config.json";
     private static final String STATE_FILE = "xposed_state.json";
     private File appFilesDir;
@@ -66,17 +68,21 @@ public class MainHook implements IXposedHookLoadPackage {
         boolean removeDialogs;
         boolean removeCaptureDetection;
         boolean algorithmicTracking;
+        /** Other packages this module should hook, written by the app UI. */
+        List<String> hookTargets = new ArrayList<>();
     }
 
     @Override
     public void handleLoadPackage(LoadPackageParam lpparam) throws Throwable {
         if (lpparam == null || lpparam.packageName == null) return;
-        if (!PACKAGE.equals(lpparam.packageName)) return;
-        if (lpparam.appInfo != null && lpparam.appInfo.dataDir != null) {
+        boolean self = PACKAGE.equals(lpparam.packageName);
+        if (self && lpparam.appInfo != null && lpparam.appInfo.dataDir != null) {
             appFilesDir = new File(lpparam.appInfo.dataDir, "files");
         }
 
         Config config = readConfig();
+        if (!targetPackages(config).contains(lpparam.packageName)) return;
+
         List<String> applied = new ArrayList<>();
 
         if (config.hideRoot) {
@@ -119,7 +125,9 @@ public class MainHook implements IXposedHookLoadPackage {
             applied.add("algorithmicTracking");
         }
 
-        writeState(applied);
+        // State describes the DaHooker process only; foreign packages have their
+        // own data directory and must not overwrite it.
+        if (self && appFilesDir != null) writeState(applied);
     }
 
     // ── hideRoot: make well-known root paths look absent ───────────────────────
@@ -441,10 +449,35 @@ public class MainHook implements IXposedHookLoadPackage {
         return appFilesDir;
     }
 
+    /**
+     * Packages the module should touch: DaHooker itself (always, so the UI ↔
+     * module round-trip keeps working) plus whatever the user listed as targets.
+     */
+    private static Set<String> targetPackages(Config config) {
+        Set<String> targets = new HashSet<>();
+        targets.add(PACKAGE);
+        if (config != null && config.hookTargets != null) {
+            for (String target : config.hookTargets) {
+                if (target != null && !target.trim().isEmpty()) {
+                    targets.add(target.trim());
+                }
+            }
+        }
+        return targets;
+    }
+
     private Config readConfig() {
         Config config = new Config();
         try {
             File file = appFilesDir != null ? new File(filesDir(), CONFIG_FILE) : null;
+            if (file == null || !file.exists()) {
+                // Hooked into a foreign process: this process cannot see our
+                // private files dir unless the framework grants it. Try the
+                // absolute path (works under root / system-privileged hosts)
+                // before giving up.
+                File foreign = new File("/data/data/" + PACKAGE + "/files", CONFIG_FILE);
+                if (foreign.exists()) file = foreign;
+            }
             if (file == null || !file.exists()) return config;
             StringBuilder builder = new StringBuilder();
             try (FileReader reader = new FileReader(file)) {
@@ -467,6 +500,12 @@ public class MainHook implements IXposedHookLoadPackage {
             if (apps != null) {
                 for (int i = 0; i < apps.length(); i++) {
                     config.hideApps.add(apps.getString(i));
+                }
+            }
+            JSONArray targets = json.optJSONArray("hookTargets");
+            if (targets != null) {
+                for (int i = 0; i < targets.length(); i++) {
+                    config.hookTargets.add(targets.getString(i));
                 }
             }
         } catch (Throwable t) {

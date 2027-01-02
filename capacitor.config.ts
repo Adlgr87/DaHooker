@@ -4,7 +4,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 // The appId is a reverse-DNS identifier and cannot be changed after publishing.
 
 const config: CapacitorConfig = {
-  appId: 'com.jsxposedx.web',
+  appId: 'com.dahooker.app',
   appName: 'DaHooker',
   webDir: 'dist',
   server: {

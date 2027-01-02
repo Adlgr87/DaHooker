@@ -1,4 +1,4 @@
-package com.jsxposedx.privileges;
+package com.dahooker.privileges;
 
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;

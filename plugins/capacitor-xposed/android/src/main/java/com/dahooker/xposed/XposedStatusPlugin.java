@@ -1,4 +1,4 @@
-package com.jsxposedx.xposed;
+package com.dahooker.xposed;
 
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -57,7 +57,7 @@ public class XposedStatusPlugin extends Plugin {
     private static final String TERMUX_SERVICE = "com.termux/com.termux.app.RunCommandService";
     private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
     private static final int TERMUX_PERMISSION_REQUEST_CODE = 1002;
-    private static final String TERMUX_RESULT_ACTION = "com.jsxposedx.web.TERMUX_RESULT";
+    private static final String TERMUX_RESULT_ACTION = "com.dahooker.app.TERMUX_RESULT";
     private static final String TERMUX_EXTRA_ID = "execution_id";
     private static final String TERMUX_EXTRA_TOKEN = "result_token";
 

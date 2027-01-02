@@ -12,7 +12,7 @@ description: Keep DaHooker's README and agent docs truthful — verification sta
 - **Numbers must come from a run.** Test counts, build results and hashes are copied from actual command output, never carried over from a previous version.
 - **Do not track individual PRs** in the README. Review history lives on GitHub; a sentence like "PR #2 remains open" goes stale immediately.
 - **Every capability claim needs an owner.** "Root + Shizuku", "hooks", "MCP", "local model" each need code that backs them.
-- **Scope honesty.** The Xposed module is a self-process hook lab unless cross-app hooking is really implemented and verified. Do not let marketing language ("Generate Mods and Hooks with AI") outrun the code.
+- **Scope honesty.** The module hooks DaHooker itself and whatever is listed in `hookTargets` + scoped in LSPosed. Do not claim a foreign APK was hooked unless it was verified on a device, and do not let marketing language ("Generate Mods and Hooks with AI") outrun the code.
 - **Keep the `NO MEDIDO` list current.** Today it covers: physical device, Shizuku, LSPosed/Vector, real Termux, Frida server, local inference, API 36/37 runtime, api102 end-to-end load, and the Termux receiver's residual risk.
 - **Claims you did not verify go in `NO MEDIDO`, not in the capabilities list.**
 
