@@ -1,6 +1,7 @@
 import type { AgentSkill, LLMConfig, MCPServer } from '@/lib/agentTypes';
 import { httpText } from '@/lib/http';
 import {
+  assertFridaScriptSyntax,
   buildFridaScript,
   buildXposedModuleProject,
   MAX_HOOKS,
@@ -857,6 +858,8 @@ async function executeTool(
       case 'generate_frida_hook': {
         const target = String(args.target ?? '').trim();
         const script = buildFridaScript(String(args.script ?? ''), target);
+        // Refuse to store a script that cannot even be parsed.
+        await assertFridaScriptSyntax(script);
         return context.generateFridaHook(target, script);
       }
       default:

@@ -50,6 +50,8 @@ Rules:
 
 `/home` is mounted read-only except the bot workspace, and `/tmp` does not survive between commands. Clone into a writable directory first.
 
+**Node version.** The project requires `^22.22.2 || ^24.15.0 || >=26` (see `engines` in `package.json`); `.nvmrc` pins it. `npm test` runs `scripts/check-node-version.mjs` first and exits with instructions instead of failing later inside Vitest with an undici error. On Node 20 do not debug the symptom — switch versions.
+
 Android builds need a **JDK 21 toolchain**; only JDK 25 is installed system-wide. Unpack a Temurin 21 into a writable directory and point Gradle at writable state:
 
 ```bash
@@ -61,7 +63,11 @@ export JAVA_TOOL_OPTIONS='-Duser.home=<writable>/fake-home'   # AGP writes the d
 export npm_config_cache=<writable>/npm-cache
 ```
 
+**RAM.** A full build wants ~4 GB free; the measured 51-minute build on 2 GB was memory-bound. On a small machine pass `-Dorg.gradle.jvmargs=-Xmx900m -Dorg.gradle.workers.max=1`, and make sure no orphan Gradle daemon from a previous run is holding memory.
+
 `semgrep` and `gitleaks` also need writable config/state: set `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
+
+Vitest's module cache is pinned to `node_modules/.vitest-cache` in `vite.config.ts`; without that it resolves against the nearest workspace root, which can be a read-only `$HOME`.
 
 ## After any external merge
 

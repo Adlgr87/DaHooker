@@ -38,8 +38,15 @@ export interface GeneratedFile {
 export const MAX_HOOKS = 24;
 export const MAX_GENERATED_FILES = 32;
 export const MAX_SCRIPT_CHARS = 60_000;
+/**
+ * Aggregate cap so one oversized spec cannot bloat the agent state. A normal
+ * module sits around 10-30 KB; this only rejects runaway input.
+ */
+export const MAX_PROJECT_CHARS = 60_000;
 
-/** Class names may be simple or fully qualified, as jadx reports them. */
+/** Simple class names (entry points) must not carry a package. */
+const JAVA_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+/** Hook targets may be fully qualified, as jadx reports them. */
 const JAVA_CLASS_NAME = /^([A-Za-z_$][A-Za-z0-9_$]*\.)*[A-Za-z_$][A-Za-z0-9_$]*$/;
 const JAVA_PACKAGE_SEGMENT = /^[a-z][a-zA-Z0-9_]*$/;
 const SAFE_FILE_PATH = /^[A-Za-z0-9._/-]+$/;
@@ -61,12 +68,28 @@ export function validateClassName(value: string, label: string): void {
   }
 }
 
+/**
+ * Entry points are loaded by the Xposed framework from a file that lists
+ * `package.ClassName`; a qualified entry class would produce a wrong path.
+ */
+export function validateEntryClass(value: string): void {
+  const trimmed = value.trim();
+  if (!trimmed) throw new Error('entry_class is required');
+  if (!JAVA_IDENTIFIER.test(trimmed)) {
+    throw new Error(
+      `entry_class must be a simple class name without packages, got "${trimmed}"`,
+    );
+  }
+}
+
 export function pascalCase(value: string): string {
-  return value
+  const pascal = value
     .split(/[^a-zA-Z0-9]+/)
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join('');
+  // Java identifiers cannot start with a digit ("3d-hook" -> "_3dHook").
+  return /^[0-9]/.test(pascal) ? `_${pascal}` : pascal;
 }
 
 function normalizeSpec(spec: ModSpec): Required<Pick<ModSpec, 'name' | 'packageId' | 'api' | 'summary' | 'entryClass'>> & ModSpec {
@@ -77,7 +100,7 @@ function normalizeSpec(spec: ModSpec): Required<Pick<ModSpec, 'name' | 'packageI
     throw new Error('api must be "legacy" (API 82) or "api102"');
   }
   const entryClass = spec.entryClass?.trim() || `${pascalCase(name)}Hook`;
-  validateClassName(entryClass, 'entryClass');
+  validateEntryClass(entryClass);
   if (spec.hooks.length === 0) throw new Error('Describe at least one method to hook');
   if (spec.hooks.length > MAX_HOOKS) throw new Error(`At most ${MAX_HOOKS} hooks per module`);
   spec.hooks.forEach((hook, index) => {
@@ -168,15 +191,18 @@ function api102EntrySource(spec: ModSpec, entryClass: string): string {
       return [
         `        // ${hook.className}#${hook.methodName}`,
         `        try {`,
-        `            java.lang.reflect.Method target = null;`,
+        `            java.util.List<java.lang.reflect.Method> targets = new java.util.ArrayList<>();`,
         `            for (java.lang.reflect.Method candidate : param.getDefaultClassLoader()`,
         `                    .loadClass("${hook.className}").getDeclaredMethods()) {`,
-        `                if (candidate.getName().equals("${hook.methodName}")) { target = candidate; break; }`,
+        `                if (candidate.getName().equals("${hook.methodName}")) targets.add(candidate);`,
         `            }`,
-        `            if (target == null) throw new NoSuchMethodException("${hook.methodName}");`,
-        `            hook(target).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {`,
+        `            if (targets.isEmpty()) throw new NoSuchMethodException("${hook.methodName}");`,
+        `            // Hook every overload: callers may invoke any of them.`,
+        `            for (java.lang.reflect.Method target : targets) {`,
+        `                hook(target).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {`,
         `${body}`,
-        `            });`,
+        `                });`,
+        `            }`,
         `        } catch (Throwable t) {`,
         `            log(Log.ERROR, TAG, "${hook.className}#${hook.methodName} failed: " + t.getMessage(), t);`,
         `        }`,
@@ -340,12 +366,41 @@ export function buildXposedModuleProject(input: ModSpec): GeneratedFile[] {
   if (files.length > MAX_GENERATED_FILES) {
     throw new Error(`Generated project exceeds ${MAX_GENERATED_FILES} files`);
   }
+  const totalChars = files.reduce((sum, file) => sum + file.content.length, 0);
+  if (totalChars > MAX_PROJECT_CHARS) {
+    throw new Error(
+      `Generated project is too large (${totalChars} chars, max ${MAX_PROJECT_CHARS})`,
+    );
+  }
   for (const file of files) {
     if (!SAFE_FILE_PATH.test(file.path) || file.path.includes('..')) {
       throw new Error(`Unsafe generated path: ${file.path}`);
     }
   }
   return files;
+}
+
+/**
+ * Syntax-check a Frida script before it is stored.
+ *
+ * Frida accepts both plain scripts and module-style scripts, so the input is
+ * parsed as a script first and retried as a module. `acorn` is imported
+ * dynamically to keep it out of the initial bundle.
+ */
+export async function assertFridaScriptSyntax(script: string): Promise<void> {
+  const acorn = await import('acorn');
+  try {
+    acorn.parse(script, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
+    return;
+  } catch {
+    // Retry below as a module: Frida scripts sometimes use import/export.
+  }
+  try {
+    acorn.parse(script, { ecmaVersion: 'latest', sourceType: 'module' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`The Frida script has a syntax error: ${message}`, { cause: error });
+  }
 }
 
 /**

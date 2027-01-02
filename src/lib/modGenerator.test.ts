@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  assertFridaScriptSyntax,
   buildFridaScript,
   buildXposedModuleProject,
   MAX_HOOKS,
@@ -99,6 +100,36 @@ describe('buildXposedModuleProject', () => {
       /api must be/,
     );
   });
+
+  it('rejects a qualified entry class instead of emitting a broken project', () => {
+    expect(() =>
+      buildXposedModuleProject({ ...baseSpec, entryClass: 'com.example.myhooks.MainHook' }),
+    ).toThrow(/simple class name without packages/);
+  });
+
+  it('normalises a leading digit in the project name', () => {
+    const files = buildXposedModuleProject({ ...baseSpec, name: '3d-hook' });
+    const java = files.find((file) => file.path.endsWith('.java'));
+    expect(java?.path).toBe('app/src/main/java/com/example/myhooks/_3dHookHook.java');
+    expect(java?.content).toContain('public class _3dHookHook');
+  });
+
+  it('caps the total generated size so agent state cannot grow unbounded', () => {
+    const padded = 'A'.repeat(900);
+    const many = Array.from({ length: MAX_HOOKS }, (_, index) => ({
+      className: `com.example.${padded}${index}`,
+      methodName: `m${padded}${index}`,
+    }));
+    expect(() => buildXposedModuleProject({ ...baseSpec, hooks: many })).toThrow(/too large/);
+  });
+
+  it('hooks every overload in the api102 template', () => {
+    const map = fileMap(buildXposedModuleProject({ ...baseSpec, api: 'api102' }));
+    const java = map['app/src/main/java/com/example/myhooks/LoginBypassHook.java'];
+    expect(java).toContain('targets.add(candidate)');
+    expect(java).toContain('for (java.lang.reflect.Method target : targets)');
+    expect(java).not.toContain('target = candidate; break;');
+  });
 });
 
 describe('buildFridaScript', () => {
@@ -114,6 +145,26 @@ describe('buildFridaScript', () => {
     expect(() => buildFridaScript('Java.perform(() => {});', '  ')).toThrow(/target/);
   });
 });
+
+describe('assertFridaScriptSyntax', () => {
+  it('accepts a well-formed Frida script', async () => {
+    await expect(
+      assertFridaScriptSyntax(
+        'Java.perform(function () { var Login = Java.use("com.a.Login"); Login.check.implementation = function () {}; });',
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('accepts module-style scripts with import/export', async () => {
+    await expect(assertFridaScriptSyntax('import "./helper.js";\nexport const x = 1;')).resolves.toBeUndefined();
+  });
+
+  it('rejects a syntactically broken script', async () => {
+    await expect(assertFridaScriptSyntax('function ({ broken')).rejects.toThrow(/syntax error/);
+    await expect(assertFridaScriptSyntax('Java.perform(() => {')).rejects.toThrow(/syntax error/);
+  });
+});
+
 
 describe('pascalCase', () => {
   it('turns kebab or snake names into entry class names', () => {

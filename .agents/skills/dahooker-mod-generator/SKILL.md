@@ -35,7 +35,11 @@ Two agent tools turn a reversing finding into an artifact. Both require approval
 ## Pitfalls
 
 - Class names from jadx may be fully qualified (`com.a.B$C`) or inner classes with `$`. The validator accepts both; do not strip the `$`.
-- Methods are matched by name across all declared methods, so overloaded methods all get hooked. Tell the user when that matters.
+- Methods are matched by name across all declared methods, so every overload gets hooked in both variants (legacy `hookAllMethods`; api102 walks the declared methods and hooks each match). Tell the user when hooking several overloads at once matters.
+- `entry_class` must be a **simple** class name; the framework loads it from a list that already carries the package, so a qualified value would produce a wrong file path and a non-existent entry.
+- Names are turned into the entry class with `pascalCase`, so a leading digit is made legal (`3d-hook` → `_3dHookHook`) instead of failing later with a cryptic identifier error.
+- Generated projects are bounded: at most 24 hooks, 32 files and 60 000 characters in total, and a Frida script is rejected above 60 000 characters or when it does not parse.
+- Frida scripts are syntax-checked with `acorn` before being stored; fix the script from the reported message rather than retrying the same text.
 - Only one Xposed entry point per build: `xposed_init` (legacy) or `META-INF/xposed/java_init.list` (api102), never both.
 - api102 needs `-keep ... extends XposedModule` and `-adaptresourcefilecontents META-INF/xposed/java_init.list`; the generated `proguard-rules.pro` already carries them.
 - `scope.list` is only a suggestion for LSPosed; the real scope is chosen in the manager.

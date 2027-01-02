@@ -70,8 +70,10 @@ Important paths:
 
 - Android 8.0+ (min SDK 26).
 - Node.js 24+ and npm for development.
+- Node.js per `.nvmrc` (`^22.22.2 || ^24.15.0 || >=26`; `npm test` refuses to run outside it).
 - JDK 21 for Android builds.
 - Android SDK with `compileSdk` 37 and a build-tools release (AGP picks its default when `buildToolsVersion` is not pinned).
+- ~4 GB of free RAM to build the APK. On a 2 GB machine pass `-Dorg.gradle.jvmargs=-Xmx900m -Dorg.gradle.workers.max=1` to Gradle, or builds will crawl and the daemon may be killed.
 - Termux from F-Droid for Termux tools and local GGUF inference.
 - A rooted device or Shizuku for privileged features.
 - LSPosed/Vector for Xposed module features.
