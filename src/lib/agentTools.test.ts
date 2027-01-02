@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runAgentChat, type AgentToolContext } from '@/lib/agentTools';
+import type { GeneratedFile, ModSpec } from '@/lib/modGenerator';
 import { buildAgentManifest, type AgentState, type LLMConfig } from '@/lib/agentTypes';
 import { redactManifestText } from '@/lib/urls';
 
@@ -21,6 +22,8 @@ const context: AgentToolContext = {
   toggleHook: async () => 'unused',
   fridaControl: async () => 'unused',
   analyzeSo: async () => 'unused',
+  generateMod: async () => 'Module generated.',
+  generateFridaHook: async () => 'Frida hook stored.',
 };
 
 function jsonResponse(value: unknown) {
@@ -129,6 +132,95 @@ describe('runAgentChat', () => {
       expect(secondBody.messages.at(-1)?.content).toContain('requires approval');
     }
   });
+
+  it('requires approval before generating a module or a Frida hook', async () => {
+    const cases = [
+      {
+        name: 'generate_xposed_module',
+        arguments: JSON.stringify({
+          name: 'login-bypass',
+          package_id: 'com.example.myhooks',
+          api: 'legacy',
+          summary: 'test',
+          hooks_json: '[{"className":"com.example.Login","methodName":"check"}]',
+        }),
+        spy: 'generateMod',
+      },
+      {
+        name: 'generate_frida_hook',
+        arguments: JSON.stringify({ target: 'com.example.app', script: 'Java.perform(() => {});' }),
+        spy: 'generateFridaHook',
+      },
+    ] as const;
+
+    for (const item of cases) {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{ id: 'call-1', type: 'function', function: { name: item.name, arguments: item.arguments } }],
+            },
+          }],
+        }))
+        .mockResolvedValueOnce(jsonResponse({
+          choices: [{ message: { content: 'Blocked.' } }],
+        }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const generateMod = vi.fn(async () => 'should not run');
+      const generateFridaHook = vi.fn(async () => 'should not run');
+      await expect(runAgentChat(
+        { ...llm, provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
+        [{ role: 'user', content: item.name }],
+        { ...context, generateMod, generateFridaHook },
+      )).resolves.toBe('Blocked.');
+
+      expect(generateMod).not.toHaveBeenCalled();
+      expect(generateFridaHook).not.toHaveBeenCalled();
+    }
+  });
+
+  it('generates a module after approval and stores the project files', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        content: [{
+          type: 'tool_use',
+          id: 'tool-1',
+          name: 'generate_xposed_module',
+          input: {
+            name: 'login-bypass',
+            package_id: 'com.example.myhooks',
+            api: 'api102',
+            target_package: 'com.target.app',
+            summary: 'Log the login result.',
+            hooks_json: '[{"className":"com.example.Login","methodName":"check","action":"after"}]',
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        content: [{ type: 'text', text: 'Done.' }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const generateMod = vi.fn(async (spec: ModSpec, files: GeneratedFile[]) => `generated ${files.length} files`);
+    const approving: AgentToolContext = {
+      ...context,
+      requestApproval: async () => true,
+      generateMod,
+    };
+    await expect(
+      runAgentChat(llm, [{ role: 'user', content: 'generate a module' }], approving),
+    ).resolves.toBe('Done.');
+
+    expect(generateMod).toHaveBeenCalledTimes(1);
+    const [spec, files] = generateMod.mock.calls[0];
+    expect(spec.packageId).toBe('com.example.myhooks');
+    expect(spec.api).toBe('api102');
+    expect(files.map((file) => file.path)).toContain(
+      'app/src/main/resources/META-INF/xposed/java_init.list',
+    );
+  });
 });
 
 describe('buildAgentManifest', () => {
@@ -143,6 +235,8 @@ describe('buildAgentManifest', () => {
         content: 'private-skill-content',
         source: 'manual',
       }],
+      mods: [],
+      fridaScripts: [],
       mcpServers: [{
         id: 'mcp-1',
         name: 'Private MCP',
@@ -187,6 +281,8 @@ describe('redactManifestText', () => {
         content: 'private-content',
         source: 'url',
       }],
+      mods: [],
+      fridaScripts: [],
       mcpServers: [{
         id: 'mcp-2',
         name: 'https://user:pass@mcp.example.test/rpc?token=server-name-secret',
