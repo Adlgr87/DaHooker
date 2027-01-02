@@ -18,6 +18,10 @@ export default defineConfig(() => ({
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
+    // Pin the module cache inside this project. Vitest otherwise resolves it
+    // against the nearest workspace root, which in a monorepo (or on a machine
+    // with a $HOME/package.json) can point at a read-only directory.
+    fsModuleCachePath: 'node_modules/.vitest-cache',
     exclude: [
       '**/node_modules/**',
       '**/dist/**',

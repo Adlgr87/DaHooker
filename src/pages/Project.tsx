@@ -6,6 +6,7 @@ import { usePrivileges } from '@/hooks/usePrivileges';
 import { useToolchain } from '@/hooks/useToolchain';
 import { useXposed } from '@/hooks/useXposed';
 import { runAgentChat, type ChatMessage } from '@/lib/agentTools';
+import { downloadTextFile } from '@/lib/downloadFile';
 import { getTool, TOOLS } from '@/lib/toolchain';
 import { buildSoScript, parseSoOutput, type SoAnalysis } from '@/lib/soAnalysis';
 
@@ -28,7 +29,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Bot, FileJson, Square, Terminal, Wrench, Zap } from 'lucide-react';
+import { Bot, Download, FileJson, Square, Terminal, Trash2, Wrench, Zap } from 'lucide-react';
 
 const TABS = [
   { value: 'quick', label: 'Quick Functions' },
@@ -220,7 +221,8 @@ function QuickFunctions({ active }: { active: boolean }) {
 }
 
 function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string }) {
-  const { state } = useAgentState();
+  const agentState = useAgentState();
+  const { state } = agentState;
   const llm = state.llm;
   const privileges = usePrivileges();
   const xposed = useXposed();
@@ -371,6 +373,8 @@ function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string
             parsed.strings,
           ].join('\n');
         },
+        generateMod: async (spec, files) => agentState.generateMod(spec, files),
+        generateFridaHook: async (target, script) => agentState.generateFridaHook(target, script),
       }, { skills: state.skills, signal: controller.signal });
       setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
     } catch (err) {
@@ -388,7 +392,8 @@ function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string
           <h3 className="font-medium">AI Reverse — agentic</h3>
           <p className="text-sm text-muted-foreground">
             The LLM can execute privileged commands, Termux tools, verify/install the
-            toolchain, toggle Xposed hooks and control Frida.
+            toolchain, toggle Xposed hooks, control Frida, and turn a finding into a module
+            project or a Frida script. Generating a mod or a hook asks for your approval first.
           </p>
         </div>
         <Badge variant={llm ? 'default' : 'secondary'}>
@@ -408,7 +413,9 @@ function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string
                 <span className="font-mono">check_toolchain</span>,{' '}
                 <span className="font-mono">install_tool</span>,{' '}
                 <span className="font-mono">toggle_hook</span>,{' '}
-                <span className="font-mono">frida_control</span>.
+                <span className="font-mono">frida_control</span>,{' '}
+                <span className="font-mono">generate_xposed_module</span>,{' '}
+                <span className="font-mono">generate_frida_hook</span>.
               </p>
             </div>
           ) : (
@@ -452,6 +459,92 @@ function AiReverse({ active, sessionKey }: { active: boolean; sessionKey: string
           )}
         </div>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Generated mods &amp; Frida scripts</CardTitle>
+          <CardDescription>
+            The agent writes real artifacts here: a complete Xposed module project or a runnable
+            Frida script. Export the files and build the module with its own gradle project — nothing
+            is compiled or loaded from this screen.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {state.mods.length === 0 && state.fridaScripts.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Nothing generated yet. Ask the agent for something like “hook the login method of
+              com.example.app” and it will produce the module project.
+            </p>
+          ) : (
+            <>
+              {state.mods.map((mod) => (
+                <div key={mod.id} className="rounded-md border p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-medium">{mod.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {mod.packageId}.{mod.entryClass} · {mod.api === 'api102' ? 'libxposed API 102' : 'legacy API 82'} ·{' '}
+                        {mod.hooks.length} hooks · {mod.files.length} files
+                      </p>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => agentState.removeMod(mod.id)}
+                      aria-label={`Delete ${mod.name}`}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {mod.files.map((file) => (
+                      <Button
+                        key={file.path}
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void downloadTextFile(file.path.split('/').pop() ?? 'file.txt', file.content)}
+                        title={file.path}
+                      >
+                        <Download className="size-3" /> {file.path.split('/').pop()}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {state.fridaScripts.map((entry) => (
+                <div key={entry.id} className="rounded-md border p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-medium">{entry.target}</p>
+                      <p className="text-xs text-muted-foreground">{entry.script.length} characters</p>
+                    </div>
+                    <div className="flex gap-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          void downloadTextFile(`${entry.target.replace(/[^a-zA-Z0-9._-]/g, '_')}.js`, entry.script)
+                        }
+                      >
+                        <Download className="size-3" /> .js
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => agentState.removeFridaScript(entry.id)}
+                        aria-label={`Delete script for ${entry.target}`}
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
       {error && (
         <Alert variant="destructive">
           <AlertTitle>Request failed</AlertTitle>
