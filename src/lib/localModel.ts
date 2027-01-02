@@ -98,7 +98,25 @@ function stopOldServerScript(): string {
   ].join('\n');
 }
 
-export function buildLocalStartCommand(url: string): string {
+export interface LocalServerOptions {
+  /**
+   * Context window in tokens. Omit it and `llama-server` uses the loaded
+   * model's own default instead of a hardcoded ceiling. Values that are not a
+   * sane integer are rejected rather than silently clamped.
+   */
+  contextTokens?: number;
+}
+
+function localContextFlag(options?: LocalServerOptions): string[] {
+  const requested = options?.contextTokens;
+  if (requested === undefined) return [];
+  if (!Number.isInteger(requested) || requested < 256 || requested > 1_000_000) {
+    throw new Error('Context size must be an integer between 256 and 1000000 tokens');
+  }
+  return [`-c ${requested}`];
+}
+
+export function buildLocalStartCommand(url: string, options?: LocalServerOptions): string {
   validateModelUrl(url);
   const model = `${LOCAL_MODEL_DIR}/${modelFileName(url)}`;
   return [
@@ -108,7 +126,9 @@ export function buildLocalStartCommand(url: string): string {
     stopOldServerScript(),
     'i=0',
     'while curl -fsS --max-time 1 http://127.0.0.1:8080/health >/dev/null 2>&1 && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done',
-    `nohup llama-server -m ${shellQuote(model)} --alias local --host 127.0.0.1 --port 8080 -c 4096 -np 2 > ${shellQuote(LOCAL_MODEL_LOG_FILE)} 2>&1 &`,
+    // No hardcoded -c unless the user asked for one: llama-server then applies
+    // the model's own context length.
+    `nohup llama-server -m ${shellQuote(model)} --alias local --host 127.0.0.1 --port 8080 ${localContextFlag(options).join(' ')} > ${shellQuote(LOCAL_MODEL_LOG_FILE)} 2>&1 &`,
     'pid=$!',
     `printf '%s\\n' "$pid" > ${shellQuote(LOCAL_MODEL_PID_FILE)}`,
     'sleep 1',

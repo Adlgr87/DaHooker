@@ -20,7 +20,9 @@ Keep the TS tests in `localModel.test.ts` in sync; they assert the exact curl fl
 
 ## Loopback server
 
-`llama-server` binds `127.0.0.1:8080`, context `-c 4096`, two slots. Default model Qwen2.5 1.5B Instruct Q4_K_M (~986 MB). That is enough for offline smoke checks, not for real agentic reversing — say so plainly instead of overselling it.
+`llama-server` binds `127.0.0.1:8080` and defaults to the **loaded model's own context length** — there is no hardcoded `-c`. Default model Qwen2.5 1.5B Instruct Q4_K_M (~986 MB). That is enough for offline smoke checks, not for real agentic reversing — say so plainly instead of overselling it.
+
+The window can be capped explicitly with `-c` (Settings → LLM → *Context size* in the local-model card, stored as `localContextTokens`). Leave it empty to let the server decide; set it lower on devices with little RAM. The same applies to the agent prompt budget: there is no reduced ceiling for local providers any more — one budget fits every provider and the model decides what fits.
 
 ## Stop logic
 

@@ -85,6 +85,20 @@ const emptyLLM: LLMConfig = {
 const selectClass =
   'h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50';
 
+/**
+ * Read the optional local context size. Empty means "use whatever llama-server
+ * picks for the loaded model"; anything else must be a sane whole number.
+ */
+function readContextTokens(raw: string): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 256 || parsed > 1_000_000) {
+    return { error: 'Context size must be a whole number between 256 and 1000000' };
+  }
+  return { value: parsed };
+}
+
 function LlmSettings() {
   const { state, setLLM } = useAgentState();
   const { toast } = useToast();
@@ -94,6 +108,12 @@ function LlmSettings() {
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; title?: string } | null>(null);
   const [modelUrl, setModelUrl] = useState(DEFAULT_LOCAL_MODEL_URL);
   const [modelChecksum, setModelChecksum] = useState('');
+  // Empty means "use whatever llama-server picks for the loaded model".
+  const [localContextTokens, setLocalContextTokens] = useState(
+    () => (state.llm?.provider === 'local' && state.llm.localContextTokens
+      ? String(state.llm.localContextTokens)
+      : ''),
+  );
   const [localBusy, setLocalBusy] = useState<string | null>(null);
   const [localMessage, setLocalMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -191,12 +211,18 @@ function LlmSettings() {
   };
 
   const selectLocalEndpoint = () => {
+    const context = readContextTokens(localContextTokens);
+    if (context.error) {
+      setTestResult({ ok: false, title: 'Invalid context size', message: context.error });
+      return;
+    }
     setForm((prev) => ({
       ...prev,
       provider: 'local',
       baseUrl: LOCAL_MODEL_BASE_URL,
       apiKey: '',
       model: 'local',
+      localContextTokens: context.value,
     }));
     setTestResult({ ok: true, title: 'Local endpoint selected', message: 'Local endpoint selected. Save LLM to use it.' });
   };
@@ -211,7 +237,7 @@ function LlmSettings() {
         : action === 'download'
           ? buildLocalDownloadCommand(modelUrl, modelChecksum.trim())
           : action === 'start'
-            ? buildLocalStartCommand(modelUrl)
+            ? buildLocalStartCommand(modelUrl, { contextTokens: readContextTokens(localContextTokens).value })
             : buildLocalStopCommand();
       const result = await xposed.runInTermux(command, {
         waitForResult: action !== 'start',
@@ -390,6 +416,21 @@ function LlmSettings() {
             <p className="text-xs text-muted-foreground">
               Required. The download is verified before it replaces the final GGUF, and it only
               follows HTTPS redirects.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="local-model-context">Context size (tokens, optional)</Label>
+            <Input
+              id="local-model-context"
+              value={localContextTokens}
+              onChange={(event) => setLocalContextTokens(event.target.value)}
+              placeholder="Model default (leave empty)"
+              inputMode="numeric"
+              className="font-mono text-xs"
+            />
+            <p className="text-xs text-muted-foreground">
+              Leave empty to let llama-server use the loaded model's own context length. Set a
+              smaller value on devices with little RAM.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

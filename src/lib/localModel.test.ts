@@ -59,8 +59,15 @@ describe('local model commands', () => {
     expect(buildLocalStopCommand()).toContain('echo stopped');
     expect(buildLocalStopCommand()).toContain('echo "not running"');
     expect(start).not.toContain('grep -Fxq');
+    // No hardcoded context: llama-server applies the model's own default.
+    expect(start).not.toContain('-c 4096');
     expect(() => execFileSync('bash', ['-n', '-c', start], { stdio: 'pipe' })).not.toThrow();
     expect(() => execFileSync('bash', ['-n', '-c', buildLocalStopCommand()], { stdio: 'pipe' })).not.toThrow();
+
+    const sized = buildLocalStartCommand(url, { contextTokens: 32_768 });
+    expect(sized).toContain('-c 32768');
+    expect(() => buildLocalStartCommand(url, { contextTokens: 10 })).toThrow(/between 256/);
+    expect(() => buildLocalStartCommand(url, { contextTokens: 1.5 })).toThrow(/between 256/);
 
     const root = mkdtempSync(join(tmpdir(), 'dahooker-local-model-'));
     let fakeServer: ReturnType<typeof spawn> | undefined;

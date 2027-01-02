@@ -287,11 +287,9 @@ const MAX_MESSAGE_CHARS = 48_000;
 const MAX_SKILL_CHARS = 12_000;
 const MAX_SYSTEM_CHARS = 8_000;
 const MAX_TOTAL_CONTEXT_CHARS = 64_000;
-const LOCAL_CONTEXT_CHARS = 6_000;
 const MAX_TOOL_CALLS_PER_ROUND = 16;
 const MAX_TOTAL_TOOL_DEFINITIONS = 64;
 const MAX_TOTAL_TOOL_PAYLOAD_CHARS = 32_000;
-const MAX_LOCAL_TOOL_PAYLOAD_CHARS = 6_000;
 
 function asToolArgs(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -742,21 +740,21 @@ function sanitizeToolSchema(schema: unknown): JsonSchema {
   return { type: 'object', properties, required };
 }
 
-function assertToolDefinitions(definitions: AgentTool[], provider: LLMConfig['provider']): void {
+function assertToolDefinitions(definitions: AgentTool[]): void {
   if (definitions.length > MAX_TOTAL_TOOL_DEFINITIONS) {
     throw new Error(`Agent tool definitions exceed ${MAX_TOTAL_TOOL_DEFINITIONS} tools`);
   }
   const payloadChars = JSON.stringify(definitions).length;
-  const payloadLimit = provider === 'local' ? MAX_LOCAL_TOOL_PAYLOAD_CHARS : MAX_TOTAL_TOOL_PAYLOAD_CHARS;
-  if (payloadChars > payloadLimit) {
-    throw new Error(`Agent tool definitions exceed ${payloadLimit} characters for ${provider} context`);
+  // One budget for every provider: the model's own context window decides what
+  // fits, so local models are not penalised with a smaller ceiling here.
+  if (payloadChars > MAX_TOTAL_TOOL_PAYLOAD_CHARS) {
+    throw new Error(`Agent tool definitions exceed ${MAX_TOTAL_TOOL_PAYLOAD_CHARS} characters`);
   }
 }
 
 async function resolveTools(
   context: AgentToolContext,
   signal: AbortSignal | undefined,
-  provider: LLMConfig['provider'],
 ): Promise<{ definitions: AgentTool[]; mcpTools: MCPToolRegistry; clients: HttpMCPClient[] }> {
   const mcpTools: MCPToolRegistry = new Map();
   const definitions: AgentTool[] = [];
@@ -783,11 +781,11 @@ async function resolveTools(
             parameters: sanitizeToolSchema(tool.inputSchema),
           },
         });
-        assertToolDefinitions([...TOOL_DEFINITIONS, ...definitions], provider);
+        assertToolDefinitions([...TOOL_DEFINITIONS, ...definitions]);
       }
     }
     const allDefinitions = [...TOOL_DEFINITIONS, ...definitions];
-    assertToolDefinitions(allDefinitions, provider);
+    assertToolDefinitions(allDefinitions);
     return { definitions: allDefinitions, mcpTools, clients };
   } catch (error) {
     await Promise.allSettled(clients.map((client) => client.close()));
@@ -911,12 +909,12 @@ export async function runAgentChat(
   const toolContext = { ...context, signal };
   let clients: HttpMCPClient[] = [];
   try {
-    const resolved = await resolveTools(toolContext, signal, llm.provider);
+    const resolved = await resolveTools(toolContext, signal);
     clients = resolved.clients;
-    assertToolDefinitions(resolved.definitions, llm.provider);
+    assertToolDefinitions(resolved.definitions);
     const baseSystem = llm.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
     const toolPayloadChars = JSON.stringify(resolved.definitions).length;
-    const baseBudget = llm.provider === 'local' ? LOCAL_CONTEXT_CHARS : MAX_TOTAL_CONTEXT_CHARS;
+    const baseBudget = MAX_TOTAL_CONTEXT_CHARS;
     const contextBudget = Math.max(
       2_000,
       baseBudget - toolPayloadChars - (llm.provider === 'local' ? 2_048 : 0),

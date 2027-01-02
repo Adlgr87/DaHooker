@@ -127,10 +127,10 @@ Switch back with `npm run xposed:legacy`. Only one entry point is packaged at a 
 2. Enable `allow-external-apps=true` in `~/.termux/termux.properties`.
 3. Grant DaHooker the **Run commands in Termux environment** permission.
 4. Open **Settings → LLM → Local GGUF model**.
-5. Install `llama.cpp`, download a GGUF, and start the local server.
+5. Install `llama.cpp`, download a GGUF, and start the local server. Leave **Context size** empty to use the model's own window, or set it lower on a device with little RAM.
 6. Save the local LLM configuration when the health check passes.
 
-The default model is Qwen2.5 1.5B Instruct Q4_K_M (about 986 MB). Downloads stay on HTTPS for every redirect hop, are capped in size, and are refused unless the publisher's SHA-256 is supplied. The server binds only to loopback and uses a 4096-token context. That context and a 1.5B model are fine for offline checks, but not for real agentic reversing (ARM64 disassembly, long Smali/Java output, reliable multi-step MCP tool calls); serious work needs a remote API — with the privacy cost of sending binary artifacts — or a much larger on-device model. Large models may exceed device RAM or be killed by Android background policies.
+The default model is Qwen2.5 1.5B Instruct Q4_K_M (about 986 MB). Downloads stay on HTTPS for every redirect hop, are capped in size, and are refused unless the publisher's SHA-256 is supplied. The server binds only to loopback and, by default, applies the loaded model's own context length — no hardcoded ceiling. Set **Context size** in the local-model card if you want a smaller window on a device with little RAM. A 1.5B model is fine for offline checks, but not for real agentic reversing (ARM64 disassembly, long Smali/Java output, reliable multi-step MCP tool calls); serious work needs a remote API — with the privacy cost of sending binary artifacts — or a much larger on-device model. Large models may exceed device RAM or be killed by Android background policies.
 
 ## MCP setup
 

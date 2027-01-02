@@ -44,6 +44,11 @@ export interface LLMConfig {
   apiKey: string;
   model: string;
   systemPrompt: string;
+  /**
+   * Local models only: context window handed to `llama-server -c`. Leave unset
+   * to let the server use whatever the loaded model supports.
+   */
+  localContextTokens?: number;
 }
 
 export interface AgentState {
