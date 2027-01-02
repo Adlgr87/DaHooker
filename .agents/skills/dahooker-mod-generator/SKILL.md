@@ -30,7 +30,7 @@ Two agent tools turn a reversing finding into an artifact. Both require approval
 
    `hooks_json` is a JSON string (the schema system only supports flat string properties). `api` is `legacy` (classic API 82) or `api102` (libxposed, LSPosed 2.x/Vector).
 3. **Review what was produced.** The entry bodies are logging placeholders with a `TODO`; tell the user exactly which line to replace and what the surrounding API offers (`chain.proceed()`, `param.getResult()`/`setResult()`, `param.getArgs()[i]`).
-4. **Say what was not done.** Nothing compiles or loads here. The user must export the files, build the gradle project on an Android toolchain, install the APK and scope it in LSPosed. Until that happens the module is **NO MEDIDO**.
+4. **Say what was not done.** The templates themselves compile against the real API jars, but nothing here builds the user's project or loads it into LSPosed: they must export the files, build the gradle project on an Android toolchain, install the APK and scope it in LSPosed. Until that happens the module is **NO MEDIDO**.
 
 ## Pitfalls
 
