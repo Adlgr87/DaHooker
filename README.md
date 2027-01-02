@@ -13,7 +13,7 @@ DaHooker is an Android-first reverse-engineering and pentest toolkit with a web 
   - Concurrent stdout/stderr capture, timeouts, output limits, and shell-quoted arguments.
 - **Xposed / LSPosed / Vector**
   - Legacy Xposed API 82 entry point and libxposed API 102 variant.
-  - Self-process hook lab for root hiding, package hiding, screenshot flags, version spoofing, dialogs, overlays, and tracking controls. This build does not inject third-party apps.
+  - Hook engine for root hiding, package hiding, screenshot flags, version spoofing, dialogs, overlays and tracking controls. It always hooks DaHooker's own process, and can additionally hook the packages you list under `hookTargets` (they must also be scoped in LSPosed).
   - Live module state with PID validation and atomic persistence.
 - **Frida + device toolchain**
   - Frida server control and status checks.
@@ -164,7 +164,7 @@ Review history and the current pull-request state live on GitHub; this file does
 - The Termux result broadcast is registered as exported (Termux delivers it through DaHooker's own `PendingIntent`, so a caller-UID check is not applicable) and is authenticated by a 128-bit random token compared in constant time. That token is the only defense against a forged result broadcast; it is **NO MEDIDO** against an in-device attacker who can guess or observe it.
 - MCP servers are third-party: names, descriptions, schemas and results are marked as untrusted and schema-validated, but a hostile server can still try to steer the model. The `.mcp.json`/`opencode.json` servers are pinned to exact versions, not `@latest`.
 - MCP SSE/stdio transports are configuration-only in this build.
-- The Xposed module is a self-process hook lab. It intentionally returns early for every package except `com.jsxposedx.web`; third-party app injection is not implemented.
+- Hooking other apps depends on two things outside this repository: listing them in `hookTargets` and scoping them in LSPosed/Vector. The module reads its config from DaHooker's private files dir; in a foreign process that path is only readable when the host process has sufficient privileges, otherwise the hook set falls back to defaults. End-to-end hooking of a foreign APK is **NO MEDIDO**.
 - Shizuku process execution currently uses the deprecated `newProcess()` API through reflection; a future `UserService` migration is recommended for long-lived processes.
 - Stop destroys root/Shizuku child processes and aborts agent/HTTP waits. Native HTTP requests and Termux commands already dispatched may continue until their timeout because those APIs do not expose reliable cancellation.
 - The community repository tab is a placeholder for external registries.

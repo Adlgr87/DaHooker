@@ -9,8 +9,8 @@ import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
 
 const LOCAL_PLUGINS = [
-  { pkg: 'capacitor-privileges', classpath: 'com.jsxposedx.privileges.PrivilegesPlugin' },
-  { pkg: 'capacitor-xposed', classpath: 'com.jsxposedx.xposed.XposedStatusPlugin' },
+  { pkg: 'capacitor-privileges', classpath: 'com.dahooker.privileges.PrivilegesPlugin' },
+  { pkg: 'capacitor-xposed', classpath: 'com.dahooker.xposed.XposedStatusPlugin' },
 ];
 
 const platforms = ['ios/App/App', 'android/app/src/main/assets'];

@@ -59,10 +59,11 @@ const quickFunctions: QuickFunction[] = [
 function QuickFunctions({ active }: { active: boolean }) {
   const xposed = useXposed();
   const booleanFunctions = quickFunctions.filter(
-    (fn) => fn.key !== 'modifiedVersion' && fn.key !== 'hideApps',
+    (fn) => fn.key !== 'modifiedVersion' && fn.key !== 'hideApps' && fn.key !== 'hookTargets',
   );
   const [version, setVersion] = useState<string | null>(null);
   const [hiddenApps, setHiddenApps] = useState<string | null>(null);
+  const [hookTargets, setHookTargets] = useState<string | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -73,6 +74,7 @@ function QuickFunctions({ active }: { active: boolean }) {
 
   const versionValue = version ?? xposed.config.modifiedVersion ?? '';
   const hiddenAppsValue = hiddenApps ?? (xposed.config.hideApps ?? []).join('\n');
+  const hookTargetsValue = hookTargets ?? (xposed.config.hookTargets ?? []).join('\n');
 
   return (
     <div className="space-y-4">
@@ -81,7 +83,9 @@ function QuickFunctions({ active }: { active: boolean }) {
           <h3 className="font-medium">Quick Functions</h3>
           <p className="text-sm text-muted-foreground">
             Toggle real hooks in this app process. They are written to the module config
-            and applied the next time LSPosed/Vector loads DaHooker; they do not inject third-party apps.
+            and applied the next time LSPosed/Vector loads DaHooker. Use{' '}
+            <span className="font-mono">hookTargets</span> to apply the same hooks inside other
+            apps you scope in LSPosed.
           </p>
         </div>
         <Badge variant={xposed.state?.loaded ? 'default' : 'secondary'}>
@@ -169,6 +173,37 @@ function QuickFunctions({ active }: { active: boolean }) {
               }}
             >
               Save packages
+            </Button>
+          </CardContent>
+        </Card>
+        <Card className="gap-3">
+          <CardHeader>
+            <CardTitle className="font-mono text-sm">hookTargets</CardTitle>
+            <CardDescription className="text-xs">
+              One package name per line. DaHooker always hooks itself; these extra packages get the
+              same Quick Functions hooks when LSPosed/Vector loads the module into them. Add each one
+              to the module scope in LSPosed.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Textarea
+              value={hookTargetsValue}
+              onChange={(event) => setHookTargets(event.target.value)}
+              placeholder={'com.example.app\ncom.another.app'}
+              className="min-h-20 font-mono text-xs"
+              aria-label="Packages to hook, one per line"
+            />
+            <Button
+              size="sm"
+              disabled={!xposed.isNative || xposed.busy}
+              onClick={async () => {
+                const ok = await xposed.updateConfig({
+                  hookTargets: hookTargetsValue.split('\n').map((line) => line.trim()).filter(Boolean),
+                });
+                if (ok) setHookTargets(null);
+              }}
+            >
+              Save targets
             </Button>
           </CardContent>
         </Card>
@@ -468,8 +503,8 @@ function XposedProject() {
         <CardHeader>
           <CardTitle className="text-sm">Module entry points</CardTitle>
           <CardDescription>
-            This app ships a self-process Xposed hook lab. Enable it in LSPosed/Vector
-            to load hooks in DaHooker itself; this build does not inject third-party apps.
+            The module always hooks DaHooker itself. Add packages under hookTargets and scope them in
+            LSPosed/Vector to apply the same hooks inside those apps too.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-1.5">

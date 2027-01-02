@@ -25,10 +25,10 @@ const assetsDir = resolve(plugin, 'assets');
 const metaDir = resolve(plugin, 'resources/META-INF/xposed');
 const proguard = resolve(root, 'android/app/proguard-rules.pro');
 
-const legacyEntry = 'com.jsxposedx.xposed.MainHook\n';
-const modernEntry = 'com.jsxposedx.xposed.ModernHook\n';
+const legacyEntry = 'com.dahooker.xposed.MainHook\n';
+const modernEntry = 'com.dahooker.xposed.ModernHook\n';
 const moduleProp = 'minApiVersion=102\ntargetApiVersion=102\nautoHotReload=true\n';
-const scopeList = 'com.jsxposedx.web\n';
+const scopeList = 'com.dahooker.app\n';
 
 const PROGUARD_MARKER = '# libxposed API 102';
 const PROGUARD_RULES = [

@@ -87,7 +87,7 @@ export function useXposed() {
 
   const toggle = useCallback(
     async (key: keyof XposedConfig) => {
-      if (key === 'hideApps' || key === 'modifiedVersion') return false;
+      if (key === 'hideApps' || key === 'modifiedVersion' || key === 'hookTargets') return false;
       return saveConfig((current) => ({ ...current, [key]: !current[key] }));
     },
     [saveConfig],

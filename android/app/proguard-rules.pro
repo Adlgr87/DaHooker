@@ -13,8 +13,8 @@
 #}
 
 # JsxposedX Web local Capacitor plugins (registered through packageClassList)
--keep class com.jsxposedx.privileges.** { *; }
--keep class com.jsxposedx.xposed.** { *; }
+-keep class com.dahooker.privileges.** { *; }
+-keep class com.dahooker.xposed.** { *; }
 
 # libxposed API 102: keep the module entry class and rewrite its resource list
 # when R8 obfuscates the class name. Required for the api102 release variant.

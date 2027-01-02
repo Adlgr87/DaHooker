@@ -45,7 +45,7 @@ const projectEntries = [
   {
     icon: Terminal,
     title: 'Xposed Project',
-    description: 'Self-process hook lab and module diagnostics.',
+    description: 'Xposed/LSPosed module diagnostics and hook targets.',
     tab: 'xposed',
   },
   {
@@ -271,7 +271,7 @@ const Index = () => {
           <PrivilegeCard
             icon={Layers}
             name="Xposed"
-            description="Self-process Xposed/LSPosed hook lab status; no third-party injection."
+            description="Xposed/LSPosed module status: DaHooker itself plus any packages listed in hookTargets."
             badge={<Badge variant={!privileges.isNative ? 'outline' : xposedLoaded ? 'default' : 'secondary'}>{!privileges.isNative ? 'Web build' : xposedLoaded ? 'Loaded' : 'Not loaded'}</Badge>}
           />
           <PrivilegeCard

@@ -196,7 +196,7 @@ export function buildAgentManifest(state: AgentState): Record<string, unknown> {
     name: 'DaHooker',
     type: 'agent',
     description:
-      'Android toolkit for self-process Xposed/LSPosed hook labs, Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
+      'Android toolkit for Xposed/LSPosed hooks (own process plus scoped targets), Frida, root/Shizuku execution and AI-assisted reverse engineering. Bring your own LLM, add agent skills, and connect via MCP.',
     version: '1.1.0',
     url: typeof window !== 'undefined' ? window.location.origin : '',
     endpoints: {
